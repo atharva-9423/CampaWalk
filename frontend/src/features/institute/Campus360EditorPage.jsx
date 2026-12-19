@@ -52,6 +52,7 @@ export function Campus360EditorPage() {
   );
 
   // Editable draft state for the active photo sphere
+  const [draftPanoId, setDraftPanoId] = useState(null);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [editLat, setEditLat] = useState('');
@@ -63,6 +64,10 @@ export function Campus360EditorPage() {
   const [hotspots, setHotspots] = useState([]);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveState, setSaveState] = useState('saved'); // 'saved' | 'saving' | 'unsaved' | 'unlinked' | 'error'
+  const [undoStack, setUndoStack] = useState([]);
+  const autoSaveTimerRef = useRef(null);
+  const saveReqIdRef = useRef(0);
 
   // Interactive studio controls
   const [placeMode, setPlaceMode] = useState(false);
@@ -130,6 +135,11 @@ export function Campus360EditorPage() {
   // Populate draft whenever activePano changes
   useEffect(() => {
     if (!activePano) return;
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    setDraftPanoId(activePano.panoId);
     setTitle(activePano.title || '');
     setDescription(activePano.description || '');
     setEditLat(activePano.latitude != null ? String(activePano.latitude) : '');
@@ -149,20 +159,175 @@ export function Campus360EditorPage() {
       }))
     );
     setDirty(false);
+    setSaveState('saved');
+    setUndoStack([]);
     setSelectedHotspotId(null);
     setRepositionHotspotId(null);
     setPlaceMode(Boolean(pendingReturnTargetId));
   }, [activePano?.panoId]);
+
+  const draftMatchesActive = Boolean(activePano && draftPanoId === activePano.panoId);
+
+  const makeSnapshot = useCallback(
+    () => ({
+      title,
+      description,
+      editLat,
+      editLng,
+      headingDeg,
+      initialYaw,
+      initialPitch,
+      hotspots: hotspots.map((h) => ({ ...h })),
+    }),
+    [title, description, editLat, editLng, headingDeg, initialYaw, initialPitch, hotspots]
+  );
+
+  const pushUndoSnapshot = useCallback(() => {
+    const snap = makeSnapshot();
+    setUndoStack((prev) => [...prev.slice(-29), snap]);
+  }, [makeSnapshot]);
+
+  const persistSnapshot = useCallback(
+    async (panoId, snap, { silent = false } = {}) => {
+      if (!panoId || !snap) return false;
+      const unlinked = (snap.hotspots || []).filter((h) => !h.targetPanoId);
+      if (unlinked.length > 0) {
+        setSaveState('unlinked');
+        if (!silent) {
+          setError(`Link all ${unlinked.length} unlinked mark(s) (or delete them) to auto-save.`);
+          setSelectedHotspotId(unlinked[0].hotspotId);
+          setRightPanelOpen(true);
+        }
+        return false;
+      }
+
+      const reqId = ++saveReqIdRef.current;
+      setSaving(true);
+      setSaveState('saving');
+      if (!silent) setError('');
+
+      try {
+        const parsedLat = parseFloat(snap.editLat);
+        const parsedLng = parseFloat(snap.editLng);
+        const payload = {
+          title: (snap.title || '').trim() || activePano?.title || 'Campus View',
+          description: (snap.description || '').trim(),
+          heading_deg: Number(snap.headingDeg) || 0,
+          initial_yaw: Number(snap.initialYaw) || 0,
+          initial_pitch: Number(snap.initialPitch) || 0,
+          hotspots: (snap.hotspots || []).map((h) => ({
+            hotspot_id: h.hotspotId,
+            target_pano_id: h.targetPanoId,
+            label: (h.label || '').trim(),
+            yaw: Number(h.yaw) || 0,
+            pitch: Number(h.pitch) || 0,
+          })),
+        };
+        if (Number.isFinite(parsedLat) && parsedLat >= -90 && parsedLat <= 90) {
+          payload.latitude = Number(parsedLat.toFixed(6));
+        }
+        if (Number.isFinite(parsedLng) && parsedLng >= -180 && parsedLng <= 180) {
+          payload.longitude = Number(parsedLng.toFixed(6));
+        }
+
+        const updated = await api.updatePanorama(panoId, payload);
+        setPanoramas((prev) => prev.map((p) => (p.panoId === updated.panoId ? updated : p)));
+        if (reqId === saveReqIdRef.current) {
+          setDirty(false);
+          setSaveState('saved');
+          setError('');
+        }
+        emitDataUpdated();
+        return true;
+      } catch (err) {
+        if (reqId === saveReqIdRef.current) {
+          setSaveState('error');
+          setError(err.message || 'Auto-save failed.');
+        }
+        return false;
+      } finally {
+        if (reqId === saveReqIdRef.current) {
+          setSaving(false);
+        }
+      }
+    },
+    [activePano?.title]
+  );
+
+  // Automatic debounced save (650 ms after any valid edit)
+  useEffect(() => {
+    if (!dirty || !draftMatchesActive || !activePano) return undefined;
+    if (hotspots.some((h) => !h.targetPanoId)) {
+      setSaveState('unlinked');
+      return undefined;
+    }
+    setSaveState('unsaved');
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    const snap = makeSnapshot();
+    const targetId = activePano.panoId;
+    autoSaveTimerRef.current = setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      persistSnapshot(targetId, snap, { silent: true });
+    }, 650);
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
+  }, [dirty, draftMatchesActive, activePano, hotspots, makeSnapshot, persistSnapshot]);
+
+  const handleUndo = useCallback(() => {
+    if (!draftMatchesActive || undoStack.length === 0) return;
+    const prevSnap = undoStack[undoStack.length - 1];
+    setUndoStack((stack) => stack.slice(0, -1));
+    setTitle(prevSnap.title);
+    setDescription(prevSnap.description);
+    setEditLat(prevSnap.editLat);
+    setEditLng(prevSnap.editLng);
+    setHeadingDeg(prevSnap.headingDeg);
+    const yawChanged = prevSnap.initialYaw !== initialYaw || prevSnap.initialPitch !== initialPitch;
+    setInitialYaw(prevSnap.initialYaw);
+    setInitialPitch(prevSnap.initialPitch);
+    setHotspots(prevSnap.hotspots);
+    setDirty(true);
+    setError('');
+    setSuccessMsg('Undid last change (auto-saving...)');
+    if (yawChanged) {
+      viewerRef.current?.lookAt(prevSnap.initialYaw, prevSnap.initialPitch, 75);
+    }
+  }, [draftMatchesActive, undoStack, initialYaw, initialPitch]);
+
+  // Ctrl+Z / Cmd+Z keyboard shortcut for Undo inside the Studio Editor
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      const tag = (e.target?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        if (undoStack.length > 0) {
+          e.preventDefault();
+          handleUndo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, undoStack.length]);
 
   const selectedHotspot = useMemo(
     () => hotspots.find((h) => h.hotspotId === selectedHotspotId) || null,
     [hotspots, selectedHotspotId]
   );
 
-  const switchSphere = (nextId, { pushHistory = true, prefillReturnTo = '' } = {}) => {
+  const switchSphere = async (nextId, { pushHistory = true, prefillReturnTo = '' } = {}) => {
     if (!nextId || nextId === activePano?.panoId) return;
-    if (dirty && !window.confirm('You have unsaved changes. Switch photo sphere without saving?')) {
-      return;
+    // Flush any pending valid edits immediately before leaving so starting face & marks are never lost
+    if (dirty && draftMatchesActive && activePano && hotspots.every((h) => h.targetPanoId)) {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      await persistSnapshot(activePano.panoId, makeSnapshot(), { silent: true });
     }
     if (pushHistory && activePano?.panoId) {
       setNavHistory((hist) => {
@@ -180,10 +345,14 @@ export function Campus360EditorPage() {
     navigate(`/institute/360/editor/${nextId}`);
   };
 
-  const handleStepBack = () => {
+  const handleStepBack = async () => {
     if (navHistory.length === 0) return;
-    if (dirty && !window.confirm('You have unsaved changes. Go back without saving?')) {
-      return;
+    if (dirty && draftMatchesActive && activePano && hotspots.every((h) => h.targetPanoId)) {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      await persistSnapshot(activePano.panoId, makeSnapshot(), { silent: true });
     }
     const prevId = navHistory[navHistory.length - 1];
     setNavHistory((hist) => hist.slice(0, -1));
@@ -195,6 +364,7 @@ export function Campus360EditorPage() {
   };
 
   const handleSphereClick = ({ yaw, pitch }) => {
+    pushUndoSnapshot();
     if (repositionHotspotId) {
       setHotspots((prev) =>
         prev.map((h) => (h.hotspotId === repositionHotspotId ? { ...h, yaw, pitch } : h))
@@ -204,7 +374,7 @@ export function Campus360EditorPage() {
       setPlaceMode(false);
       setDirty(true);
       setRightPanelOpen(true);
-      setSuccessMsg(`Moved mark to (${yaw}°, ${pitch}°). Click Save to publish.`);
+      setSuccessMsg(`Moved mark to (${yaw}°, ${pitch}°). Auto-saving...`);
       return;
     }
 
@@ -238,8 +408,8 @@ export function Campus360EditorPage() {
     if (preferredTarget) {
       setSuccessMsg(
         isReturnMark
-          ? `Placed return Path Back mark to "${preferredTarget.title}". Click Save.`
-          : `Placed mark at (${yaw}°, ${pitch}°). Edit target on the right and Save.`
+          ? `Placed return Path Back mark to "${preferredTarget.title}". Auto-saving...`
+          : `Placed mark at (${yaw}°, ${pitch}°). Auto-saving...`
       );
     } else {
       setSuccessMsg(
@@ -249,6 +419,7 @@ export function Campus360EditorPage() {
   };
 
   const updateHotspot = (hotspotId, patch) => {
+    pushUndoSnapshot();
     setHotspots((prev) =>
       prev.map((h) => {
         if (h.hotspotId !== hotspotId) return h;
@@ -269,6 +440,7 @@ export function Campus360EditorPage() {
   };
 
   const deleteHotspot = (hotspotId) => {
+    pushUndoSnapshot();
     setHotspots((prev) => prev.filter((h) => h.hotspotId !== hotspotId));
     if (selectedHotspotId === hotspotId) setSelectedHotspotId(null);
     if (repositionHotspotId === hotspotId) {
@@ -280,12 +452,25 @@ export function Campus360EditorPage() {
 
   const handleCaptureStartingFace = () => {
     const view = viewerRef.current?.getCameraView();
-    if (!view) return;
+    if (!view || !activePano) return;
+    pushUndoSnapshot();
     setInitialYaw(view.yaw);
     setInitialPitch(view.pitch);
     setDirty(true);
     setError('');
-    setSuccessMsg(`Starting face captured (Yaw ${view.yaw}°, Pitch ${view.pitch}°). Click Save.`);
+    setSuccessMsg(`Starting face saved (Yaw ${view.yaw}°, Pitch ${view.pitch}°).`);
+    // Persist immediately so leaving right away always restores the EXACT view
+    if (hotspots.every((h) => h.targetPanoId)) {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      persistSnapshot(
+        activePano.panoId,
+        { ...makeSnapshot(), initialYaw: view.yaw, initialPitch: view.pitch },
+        { silent: false }
+      );
+    }
   };
 
   const handleJumpToStartingFace = () => {
@@ -299,63 +484,9 @@ export function Campus360EditorPage() {
 
   const handleSave = async () => {
     if (!activePano) return;
-    const unlinked = hotspots.filter((h) => !h.targetPanoId);
-    if (unlinked.length > 0) {
-      setError(`Connect ${unlinked.length} unlinked mark(s) (or remove them) before saving.`);
-      setSelectedHotspotId(unlinked[0].hotspotId);
-      setRightPanelOpen(true);
-      return;
-    }
-    setSaving(true);
-    setError('');
-    setSuccessMsg('');
-    try {
-      const parsedLat = parseFloat(editLat);
-      const parsedLng = parseFloat(editLng);
-      const payload = {
-        title: title.trim() || activePano.title,
-        description: description.trim(),
-        heading_deg: Number(headingDeg) || 0,
-        initial_yaw: Number(initialYaw) || 0,
-        initial_pitch: Number(initialPitch) || 0,
-        hotspots: hotspots.map((h) => ({
-          hotspot_id: h.hotspotId,
-          target_pano_id: h.targetPanoId,
-          label: (h.label || '').trim(),
-          yaw: Number(h.yaw) || 0,
-          pitch: Number(h.pitch) || 0,
-        })),
-      };
-      if (Number.isFinite(parsedLat) && parsedLat >= -90 && parsedLat <= 90) {
-        payload.latitude = Number(parsedLat.toFixed(6));
-      }
-      if (Number.isFinite(parsedLng) && parsedLng >= -180 && parsedLng <= 180) {
-        payload.longitude = Number(parsedLng.toFixed(6));
-      }
-      const updated = await api.updatePanorama(activePano.panoId, payload);
-      setPanoramas((prev) => prev.map((p) => (p.panoId === updated.panoId ? updated : p)));
-      setHotspots(
-        (updated.hotspots || []).map((h) => ({
-          hotspotId: h.hotspotId,
-          targetPanoId: h.targetPanoId,
-          targetTitle: h.targetTitle || '',
-          label: h.label || '',
-          yaw: Number(h.yaw) || 0,
-          pitch: Number(h.pitch) || 0,
-          distanceMeters: h.distanceMeters ?? null,
-        }))
-      );
-      setInitialYaw(Number(updated.initialYaw) || 0);
-      setInitialPitch(Number(updated.initialPitch) || 0);
-      setEditLat(updated.latitude != null ? String(updated.latitude) : editLat);
-      setEditLng(updated.longitude != null ? String(updated.longitude) : editLng);
-      setDirty(false);
-      setSuccessMsg('Saved pin, starting face & path marks.');
-      emitDataUpdated();
-    } catch (err) {
-      setError(err.message || 'Could not save 360° editor changes.');
-    } finally {
-      setSaving(false);
+    const ok = await persistSnapshot(activePano.panoId, makeSnapshot(), { silent: false });
+    if (ok) {
+      setSuccessMsg('All changes saved.');
     }
   };
 
@@ -556,11 +687,11 @@ export function Campus360EditorPage() {
             ref={viewerRef}
             key={activePano.panoId}
             src={activePano.imageUrl}
-            title={title || activePano.title}
-            headingOffsetDeg={headingDeg}
-            initialYaw={initialYaw}
-            initialPitch={initialPitch}
-            hotspots={hotspots}
+            title={draftMatchesActive ? title || activePano.title : activePano.title}
+            headingOffsetDeg={draftMatchesActive ? headingDeg : Number(activePano.headingDeg) || 0}
+            initialYaw={draftMatchesActive ? initialYaw : Number(activePano.initialYaw) || 0}
+            initialPitch={draftMatchesActive ? initialPitch : Number(activePano.initialPitch) || 0}
+            hotspots={draftMatchesActive ? hotspots : activePano.hotspots || []}
             neighbors={previewAsStudent ? activePano.neighbors || [] : []}
             editorMode={!previewAsStudent}
             placeMode={!previewAsStudent && placeMode}
@@ -715,16 +846,53 @@ export function Campus360EditorPage() {
 
             <button
               type="button"
-              onClick={handleSave}
-              disabled={saving}
-              className={`h-9 rounded-full px-4 inline-flex items-center gap-1.5 text-xs font-bold transition-colors ${
-                dirty
-                  ? 'bg-[#D05B50] text-white hover:bg-[#1A1A1A]'
-                  : 'bg-[#1A1A1A] text-white hover:bg-[#6E46F4]'
-              }`}
+              onClick={handleUndo}
+              disabled={undoStack.length === 0}
+              className="h-9 rounded-full bg-white border border-[#D7D4C5] px-3 inline-flex items-center gap-1.5 text-xs font-bold text-[#1A1A1A] hover:bg-[#EAE8DC] disabled:opacity-40 transition-colors"
+              title="Undo last edit (Ctrl+Z)"
+              aria-label="Undo last change"
             >
-              {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-              <span>{saving ? 'Saving' : dirty ? 'Save*' : 'Save'}</span>
+              <Undo2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Undo</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={saving || saveState === 'saved'}
+              className={`h-9 rounded-full px-3.5 inline-flex items-center gap-1.5 text-xs font-bold transition-colors ${
+                saveState === 'error'
+                  ? 'bg-[#D05B50] text-white'
+                  : saveState === 'unlinked'
+                  ? 'bg-[#F7D15C] text-[#1A1A1A]'
+                  : saveState === 'saving' || saveState === 'unsaved'
+                  ? 'bg-[#1A1A1A] text-white'
+                  : 'bg-[#C7DE74] text-[#1A1A1A] disabled:opacity-100'
+              }`}
+              title={
+                saveState === 'error'
+                  ? 'Auto-save failed — click to retry'
+                  : 'Changes auto-save automatically'
+              }
+            >
+              {saving ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : saveState === 'saved' ? (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              ) : (
+                <Save className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {saving
+                  ? 'Saving...'
+                  : saveState === 'error'
+                  ? 'Retry Save'
+                  : saveState === 'unlinked'
+                  ? 'Link Mark'
+                  : saveState === 'unsaved'
+                  ? 'Auto-saving'
+                  : 'Saved'}
+              </span>
             </button>
 
             <button
@@ -797,11 +965,27 @@ export function Campus360EditorPage() {
               {title || activePano?.title}
             </p>
           </div>
-          {dirty && (
-            <span className="rounded-full bg-[#F7D15C] px-2.5 py-0.5 text-[10px] font-bold text-[#1A1A1A] shrink-0">
-              Unsaved
-            </span>
-          )}
+          <span
+            className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold shrink-0 ${
+              saveState === 'error'
+                ? 'bg-[#D05B50] text-white'
+                : saveState === 'unlinked'
+                ? 'bg-[#F7D15C] text-[#1A1A1A]'
+                : saveState === 'saving' || saveState === 'unsaved'
+                ? 'bg-[#1A1A1A] text-white'
+                : 'bg-[#C7DE74] text-[#1A1A1A]'
+            }`}
+          >
+            {saveState === 'saving'
+              ? 'Saving'
+              : saveState === 'error'
+              ? 'Error'
+              : saveState === 'unlinked'
+              ? 'Link Mark'
+              : saveState === 'unsaved'
+              ? 'Syncing'
+              : 'Auto-saved'}
+          </span>
         </div>
 
         <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
@@ -828,6 +1012,7 @@ export function Campus360EditorPage() {
                   max={359.9}
                   step={0.5}
                   value={initialYaw}
+                  onPointerDown={pushUndoSnapshot}
                   onChange={(e) => {
                     const val = Number(e.target.value);
                     setInitialYaw(val);
@@ -848,6 +1033,7 @@ export function Campus360EditorPage() {
                   max={85}
                   step={0.5}
                   value={initialPitch}
+                  onPointerDown={pushUndoSnapshot}
                   onChange={(e) => {
                     const val = Number(e.target.value);
                     setInitialPitch(val);

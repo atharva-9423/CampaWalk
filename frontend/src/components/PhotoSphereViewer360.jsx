@@ -203,6 +203,7 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
     stateRef.current.lon = startYaw;
     stateRef.current.lat = startPitch;
     stateRef.current.fov = 75;
+    gsap.killTweensOf(stateRef.current);
     setLiveYawPitch({ yaw: round1(startYaw), pitch: round1(startPitch) });
 
     const scene = new THREE.Scene();
@@ -224,6 +225,15 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
     const material = new THREE.MeshBasicMaterial({ color: 0x291218 });
     const sphere = new THREE.Mesh(geometry, material);
     scene.add(sphere);
+
+    // Orient camera synchronously to the exact saved facing direction on frame 0
+    const initPhi = THREE.MathUtils.degToRad(90 - startPitch);
+    const initTheta = THREE.MathUtils.degToRad(startYaw);
+    camera.lookAt(
+      500 * Math.sin(initPhi) * Math.cos(initTheta),
+      500 * Math.cos(initPhi),
+      500 * Math.sin(initPhi) * Math.sin(initTheta)
+    );
 
     const loadTexture = async () => {
       try {

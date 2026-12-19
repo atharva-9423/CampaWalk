@@ -16,16 +16,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 24 (required by Capacitor 9)
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21 (required by Capacitor 9 / AGP)
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
       - name: Install frontend dependencies & build web bundle
         working-directory: frontend
@@ -43,11 +43,13 @@ jobs:
           npm install --no-audit --no-fund
           npm run build
 
-      - name: Generate Capacitor Android project & inject Hey Campa services
+      - name: Generate Capacitor Android project & inject Hey Campa Kotlin services
         working-directory: frontend
         run: |
           rm -rf android
           npx cap add android
+          # Remove default Java MainActivity so our Kotlin MainActivity.kt does not conflict
+          rm -f android/app/src/main/java/com/campawalk/app/MainActivity.java
           mkdir -p android/app/src/main/java/com/campawalk/app
           cp ../android-native-overlay/MainActivity.kt android/app/src/main/java/com/campawalk/app/
           cp ../android-native-overlay/CampaAssistantPlugin.kt android/app/src/main/java/com/campawalk/app/
@@ -55,18 +57,29 @@ jobs:
           cp ../android-native-overlay/CampaOverlayService.kt android/app/src/main/java/com/campawalk/app/
           python3 - <<'PY'
           from pathlib import Path
+          import re
+
+          # 1. Inject Android 14+ permissions & foreground services into AndroidManifest.xml (avoid duplicates)
           manifest = Path("android/app/src/main/AndroidManifest.xml")
           text = manifest.read_text(encoding="utf-8")
-          perms = """
-              <uses-permission android:name="android.permission.INTERNET" />
-              <uses-permission android:name="android.permission.RECORD_AUDIO" />
-              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-          """
+          required_perms = [
+              "android.permission.INTERNET",
+              "android.permission.RECORD_AUDIO",
+              "android.permission.SYSTEM_ALERT_WINDOW",
+              "android.permission.FOREGROUND_SERVICE",
+              "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.ACCESS_FINE_LOCATION",
+              "android.permission.ACCESS_COARSE_LOCATION",
+          ]
+          missing_perms = [
+              f'    <uses-permission android:name="{p}" />'
+              for p in required_perms
+              if p not in text
+          ]
+          if missing_perms:
+              text = text.replace("<application", "\n".join(missing_perms) + "\n    <application", 1)
+
           services = """
                   <service
                       android:name="com.campawalk.app.CampaWakeService"
@@ -75,11 +88,42 @@ jobs:
                   <service
                       android:name="com.campawalk.app.CampaOverlayService"
                       android:exported="false"
-                      android:foregroundServiceType="specialUse" />
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="Floating voice safety assistant overlay over other apps" />
+                  </service>
           """
-          text = text.replace("<application", perms + "\n    <application", 1)
-          text = text.replace("</application>", services + "\n    </application>", 1)
+          if "CampaWakeService" not in text:
+              text = text.replace("</application>", services + "\n    </application>", 1)
           manifest.write_text(text, encoding="utf-8")
+
+          # 2. Ensure Kotlin Android plugin is enabled in root & app Gradle files
+          root_gradle = Path("android/build.gradle")
+          rg = root_gradle.read_text(encoding="utf-8")
+          if "kotlin-gradle-plugin" not in rg:
+              rg = rg.replace(
+                  "dependencies {",
+                  'dependencies {\n        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.0.21"',
+                  1,
+              )
+              root_gradle.write_text(rg, encoding="utf-8")
+
+          app_gradle = Path("android/app/build.gradle")
+          ag = app_gradle.read_text(encoding="utf-8")
+          if "kotlin-android" not in ag and "org.jetbrains.kotlin.android" not in ag:
+              ag = ag.replace(
+                  "apply plugin: 'com.android.application'",
+                  "apply plugin: 'com.android.application'\napply plugin: 'kotlin-android'",
+                  1,
+              )
+          if "jvmTarget" not in ag:
+              ag = ag.replace(
+                  "android {",
+                  "android {\n    kotlinOptions {\n        jvmTarget = '21'\n    }",
+                  1,
+              )
+          app_gradle.write_text(ag, encoding="utf-8")
           PY
           npx cap sync android
 
@@ -87,7 +131,7 @@ jobs:
         working-directory: frontend/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon
 
       - name: Upload CAMPA WALK APK artifact
         uses: actions/upload-artifact@v4
