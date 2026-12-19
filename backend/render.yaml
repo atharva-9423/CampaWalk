@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: campa-walk-api
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: "false"
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: FIREBASE_DATABASE_URL
+        sync: false
+      - key: IMAGE_STORAGE_BACKEND
+        value: firestore
+      - key: FIREBASE_STORAGE_BUCKET
+        sync: false
+      - key: ROUTING_PROVIDER
+        value: openrouteservice
+      - key: OPENROUTESERVICE_API_KEY
+        sync: false
+      - key: GEOCODING_USER_AGENT
+        sync: false

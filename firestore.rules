@@ -1,0 +1,12 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Cloud Firestore is used exclusively for compressed hazard photographs
+    // (`hazardImages/{imageId}`) on Spark-plan projects without Firebase Storage.
+    // All reads and writes go through the authenticated FastAPI backend using
+    // Firebase Admin SDK so role-based and institution-level access is enforced.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

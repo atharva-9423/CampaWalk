@@ -1,0 +1,62 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "institutes": {
+      ".read": true,
+      "$instituteId": {
+        ".write": false
+      }
+    },
+    "students": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": false
+      }
+    },
+    "administrators": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": false
+      }
+    },
+    "hazardReports": {
+      "$reportId": {
+        ".read": "auth != null && (data.child('studentUid').val() === auth.uid || root.child('administrators').child(auth.uid).child('instituteId').val() === data.child('instituteId').val())",
+        ".write": false
+      }
+    },
+    "issueManagement": {
+      "$issueId": {
+        ".read": "auth != null && root.child('administrators').child(auth.uid).child('instituteId').val() === data.child('instituteId').val()",
+        ".write": false
+      }
+    },
+    "routeAssessments": {
+      "$assessmentId": {
+        ".read": "auth != null && data.child('studentUid').val() === auth.uid",
+        ".write": false
+      }
+    },
+    "notifications": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$notificationId": {
+          ".write": "auth != null && auth.uid === $uid && newData.child('readStatus').isBoolean()"
+        }
+      }
+    },
+    "fcmTokens": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+    "adminActivityLogs": {
+      "$instituteId": {
+        ".read": "auth != null && root.child('administrators').child(auth.uid).child('instituteId').val() === $instituteId",
+        ".write": false
+      }
+    }
+  }
+}

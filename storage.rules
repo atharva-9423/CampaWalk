@@ -1,0 +1,15 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Hazard report photographs are written strictly via the authenticated FastAPI backend
+    // using Firebase Admin SDK after MIME & integrity verification.
+    match /hazard-reports/{instituteId}/{fileName} {
+      allow read: if request.auth != null;
+      allow write: if false;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
