@@ -49,6 +49,8 @@ class CampaAssistantActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var transcriptView: TextView
     private lateinit var replyView: TextView
     private lateinit var micBtn: TextView
+    private val langBtns = mutableMapOf<String, TextView>()
+    private var currentLang: String = CampaBackendClient.LANG_EN
 
     private var isListening = false
     private var pendingSpeak: String? = null
@@ -59,6 +61,7 @@ class CampaAssistantActivity : Activity(), TextToSpeech.OnInitListener {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
         }
+        currentLang = CampaBackendClient.getLanguage(this)
         tts = TextToSpeech(this, this)
         buildFloatingUi()
         ensurePermissionsAndStart()
@@ -67,16 +70,45 @@ class CampaAssistantActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         setIntent(intent)
+        currentLang = CampaBackendClient.getLanguage(this)
+        updateLangPillStyles()
         ensurePermissionsAndStart()
     }
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            tts?.language = Locale("en", "IN")
+            tts?.language = CampaBackendClient.getLocale(currentLang)
             ttsReady = true
             pendingSpeak?.let {
                 tts?.speak(it, TextToSpeech.QUEUE_FLUSH, null, "campa_assistant")
                 pendingSpeak = null
+            }
+        }
+    }
+
+    private fun switchLanguage(lang: String) {
+        currentLang = CampaBackendClient.normalizeLanguage(lang)
+        CampaBackendClient.saveLanguage(this, currentLang)
+        if (ttsReady) {
+            tts?.language = CampaBackendClient.getLocale(currentLang)
+        }
+        updateLangPillStyles()
+        replyView.text = CampaBackendClient.localized(
+            currentLang,
+            "Try saying: \"Take me to Wardha Road\", \"Take me home\", or \"Any hazards ahead?\"",
+            "बोलकर देखें: \"मुझे वर्धा रोड ले चलो\", \"घर ले चलो\", या \"आगे कोई खतरा है?\"",
+            "म्हणून पहा: \"मला वर्धा रोडला घेऊन जा\", \"घरी घेऊन जा\", किंवा \"पुढे काही धोका आहे का?\""
+        )
+        startListening()
+    }
+
+    private fun updateLangPillStyles() {
+        langBtns.forEach { (code, view) ->
+            val active = code == currentLang
+            view.setTextColor(if (active) Color.parseColor("#1A1A1A") else Color.parseColor("#F2F1E8"))
+            view.background = GradientDrawable().apply {
+                setColor(if (active) Color.parseColor("#F7D15C") else Color.parseColor("#2E2E2E"))
+                cornerRadius = dp(99).toFloat()
             }
         }
     }
@@ -165,6 +197,32 @@ class CampaAssistantActivity : Activity(), TextToSpeech.OnInitListener {
         header.addView(statusView)
         header.addView(closeBtn)
 
+        val langRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        listOf(
+            CampaBackendClient.LANG_EN to "EN",
+            CampaBackendClient.LANG_HI to "हिंदी",
+            CampaBackendClient.LANG_MR to "मराठी"
+        ).forEach { (code, label) ->
+            val btn = TextView(this).apply {
+                text = label
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                paint.isFakeBoldText = true
+                setPadding(dp(12), dp(5), dp(12), dp(5))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(6) }
+                setOnClickListener { switchLanguage(code) }
+            }
+            langBtns[code] = btn
+            langRow.addView(btn)
+        }
+        updateLangPillStyles()
+
         transcriptView = TextView(this).apply {
             text = ""
             setTextColor(Color.parseColor("#B5B1A3"))
@@ -174,7 +232,12 @@ class CampaAssistantActivity : Activity(), TextToSpeech.OnInitListener {
         }
 
         replyView = TextView(this).apply {
-            text = "Try saying: \"Take me to Wardha Road\", \"Take me home\", or \"Any hazards ahead?\""
+            text = CampaBackendClient.localized(
+                currentLang,
+                "Try saying: \"Take me to Wardha Road\", \"Take me home\", or \"Any hazards ahead?\"",
+                "बोलकर देखें: \"मुझे वर्धा रोड ले चलो\", \"घर ले चलो\", या \"आगे कोई खतरा है?\"",
+                "म्हणून पहा: \"मला वर्धा रोडला घेऊन जा\", \"घरी घेऊन जा\", किंवा \"पुढे काही धोका आहे का?\""
+            )
             setTextColor(Color.parseColor("#F2F1E8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setPadding(0, dp(8), 0, dp(14))
@@ -228,6 +291,7 @@ class CampaAssistantActivity : Activity(), TextToSpeech.OnInitListener {
         actions.addView(openAppBtn)
 
         card.addView(header)
+        card.addView(langRow)
         card.addView(transcriptView)
         card.addView(replyView)
         card.addView(actions)
@@ -326,7 +390,8 @@ class CampaAssistantActivity : Activity(), TextToSpeech.OnInitListener {
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, currentLang)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, currentLang)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }

@@ -38,17 +38,59 @@ function hasWakePhrase(text) {
     'hey camper', 'ok camper', 'hi camper',
     'hey kampa', 'ok kampa', 'hi kampa',
     'hey compass', 'a campa', 'hey campus',
+    'हे कॅम्पा', 'हे कैंपा', 'अरे कैंपा', 'अरे कॅम्पा',
+    'हॅलो कॅम्पा', 'हेलो कैंपा', 'ओके कैंपा', 'ओके कॅम्पा', 'हे चंपा',
   ].some((p) => lower.includes(p));
 }
 
-function speakText(text, muted) {
+const LANG_STORAGE_KEY = 'cw_assistant_lang';
+const LANG_OPTIONS = [
+  { code: 'en-IN', label: 'English', short: 'EN', sample: 'Take me to Wardha Road' },
+  { code: 'hi-IN', label: 'हिंदी', short: 'हिं', sample: 'मुझे वर्धा रोड ले चलो' },
+  { code: 'mr-IN', label: 'मराठी', short: 'मरा', sample: 'मला वर्धा रोडला घेऊन जा' },
+];
+
+function getInitialLang() {
+  try {
+    const saved = typeof window !== 'undefined' ? window.localStorage.getItem(LANG_STORAGE_KEY) : '';
+    if (saved === 'hi-IN' || saved === 'mr-IN' || saved === 'en-IN') return saved;
+  } catch {
+    // ignore
+  }
+  return 'en-IN';
+}
+
+function getDefaultGreeting(lang) {
+  if (lang === 'hi-IN') {
+    return 'Speak दबाएं या लिखें: "घर ले चलो", "मुझे वर्धा रोड ले चलो", या "आगे कोई खतरा है?"';
+  }
+  if (lang === 'mr-IN') {
+    return 'Speak दाबा किंवा लिहा: "घरी घेऊन जा", "मला वर्धा रोडला घेऊन जा", किंवा "पुढे काही धोका आहे का?"';
+  }
+  return 'Tap Speak or type: "Take me home", "Go to Wardha Road", or "Any hazards ahead?"';
+}
+
+function pickVoiceForLang(lang) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+  const voices = window.speechSynthesis.getVoices() || [];
+  const prefix = lang.split('-')[0].toLowerCase();
+  return (
+    voices.find((v) => v.lang?.toLowerCase() === lang.toLowerCase()) ||
+    voices.find((v) => v.lang?.toLowerCase().startsWith(prefix)) ||
+    null
+  );
+}
+
+function speakText(text, muted, lang = 'en-IN') {
   if (muted || typeof window === 'undefined' || !('speechSynthesis' in window) || !text) return;
   try {
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
     utter.rate = 1.0;
     utter.pitch = 1.0;
-    utter.lang = 'en-IN';
+    utter.lang = lang;
+    const match = pickVoiceForLang(lang);
+    if (match) utter.voice = match;
     window.speechSynthesis.speak(utter);
   } catch {
     // ignore speech engine unavailability
@@ -68,9 +110,8 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
   const [thinking, setThinking] = useState(false);
   const [transcript, setTranscript] = useState('');
   const [textInput, setTextInput] = useState('');
-  const [reply, setReply] = useState(
-    'Tap Speak or type: "Take me home", "Go to Wardha Road", or "Any hazards ahead?"'
-  );
+  const [language, setLanguage] = useState(getInitialLang);
+  const [reply, setReply] = useState(() => getDefaultGreeting(getInitialLang()));
   const [activeRoute, setActiveRoute] = useState(null);
   const [steps, setSteps] = useState([]);
   const [hazardsAhead, setHazardsAhead] = useState([]);
@@ -92,11 +133,12 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
 
   // Sync Firebase ID token + Render backend URL to native Android SharedPreferences
   // so holding Power/Home or saying "Hey Campa" works even when the app UI is closed.
-  const syncNativeAuth = useCallback(async () => {
+  const syncNativeAuth = useCallback(async (overrideLang = null) => {
     if (!nativePlugin) return '';
     const token = await getFreshIdToken();
+    const activeLang = overrideLang || language;
     try {
-      await nativePlugin.syncAuth({ apiBaseUrl: API_BASE, idToken: token });
+      await nativePlugin.syncAuth({ apiBaseUrl: API_BASE, idToken: token, language: activeLang });
     } catch {
       // ignore
     }
@@ -119,7 +161,30 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
       // ignore
     }
     return token;
-  }, [nativePlugin]);
+  }, [nativePlugin, language]);
+
+  const handleLanguageChange = useCallback(
+    async (nextLang) => {
+      setLanguage(nextLang);
+      setReply(getDefaultGreeting(nextLang));
+      try {
+        window.localStorage.setItem(LANG_STORAGE_KEY, nextLang);
+      } catch {
+        // ignore
+      }
+      if (nativePlugin) {
+        try {
+          await nativePlugin.setLanguage({ language: nextLang });
+        } catch {
+          // ignore
+        }
+        syncNativeAuth(nextLang);
+      }
+      const label = LANG_OPTIONS.find((o) => o.code === nextLang)?.label || nextLang;
+      setStatusNote(`Voice assistant language set to ${label}.`);
+    },
+    [nativePlugin, syncNativeAuth]
+  );
 
   useEffect(() => {
     if (!nativePlugin) return undefined;
@@ -164,6 +229,7 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
             query: cleaned,
             current_lat: lat,
             current_lng: lng,
+            language,
           });
           setReply(res.spoken_reply || 'Done.');
           setSteps(res.steps || []);
@@ -171,11 +237,11 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
           setActiveRoute(res.route || null);
           spokenStepsRef.current.clear();
           spokenHazardsRef.current.clear();
-          speakText(res.spoken_reply, muted);
+          speakText(res.spoken_reply, muted, language);
         } catch (err) {
           const msg = err.message || 'Could not reach the Campa voice assistant backend.';
           setReply(msg);
-          speakText(msg, muted);
+          speakText(msg, muted, language);
         } finally {
           setThinking(false);
         }
@@ -186,7 +252,7 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
         () => runQuery(null, null)
       );
     },
-    [muted]
+    [muted, language]
   );
 
   // Live GPS co-pilot announcements when a voice route is active
@@ -205,9 +271,14 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
           const dist = haversineMeters(uLat, uLng, h.latitude, h.longitude);
           if (dist <= 120) {
             spokenHazardsRef.current.add(h.report_id);
-            const warn = `Caution! Verified ${h.label} ${Math.round(dist)} meters ahead.`;
+            const warn =
+              language === 'hi-IN'
+                ? `सावधान! आगे ${Math.round(dist)} मीटर पर वेरिफाइड ${h.label} है।`
+                : language === 'mr-IN'
+                ? `सावधान! पुढे ${Math.round(dist)} मीटरवर तपासलेला ${h.label} आहे.`
+                : `Caution! Verified ${h.label} ${Math.round(dist)} meters ahead.`;
             setReply(warn);
-            speakText(warn, muted);
+            speakText(warn, muted, language);
           }
         });
 
@@ -218,9 +289,14 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
           const dist = haversineMeters(uLat, uLng, st.lat, st.lng);
           if (dist <= 55) {
             spokenStepsRef.current.add(idx);
-            const cue = `Now: ${st.instruction}`;
+            const cue =
+              language === 'hi-IN'
+                ? `अब: ${st.instruction}`
+                : language === 'mr-IN'
+                ? `आता: ${st.instruction}`
+                : `Now: ${st.instruction}`;
             setReply(cue);
-            speakText(cue, muted);
+            speakText(cue, muted, language);
           }
         });
       },
@@ -228,7 +304,7 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
       { enableHighAccuracy: true, maximumAge: 3000, timeout: 10000 }
     );
     return () => navigator.geolocation.clearWatch(watchId);
-  }, [activeRoute, steps, hazardsAhead, muted]);
+  }, [activeRoute, steps, hazardsAhead, muted, language]);
 
   const stopListening = useCallback(() => {
     try {
@@ -250,7 +326,7 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
       stopListening();
       const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
       const rec = new SpeechRec();
-      rec.lang = 'en-IN';
+      rec.lang = language;
       rec.interimResults = false;
       rec.continuous = continuousWake;
       rec.onresult = (event) => {
@@ -294,7 +370,7 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
         setStatusNote('Could not start microphone. Check browser mic permission.');
       }
     },
-    [speechSupported, stopListening, sendCommand]
+    [speechSupported, stopListening, sendCommand, language]
   );
 
   useEffect(() => () => stopListening(), [stopListening]);
@@ -343,7 +419,7 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
     if (!nativePlugin) return;
     try {
       const token = await syncNativeAuth();
-      await nativePlugin.launchAssistantNow({ apiBaseUrl: API_BASE, idToken: token });
+      await nativePlugin.launchAssistantNow({ apiBaseUrl: API_BASE, idToken: token, language });
     } catch (err) {
       setStatusNote(err?.message || 'Could not launch native Hey Campa assistant.');
     }
@@ -374,7 +450,7 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
           setStatusNote('Enable "Display over other apps" for CAMPA WALK, then tap Enable again.');
           return;
         }
-        await nativePlugin.startWakeWord({ apiBaseUrl: API_BASE, idToken: token });
+        await nativePlugin.startWakeWord({ apiBaseUrl: API_BASE, idToken: token, language });
         setNativeWakeActive(true);
         setStatusNote('Listening in background: say "Hey Campa, take me to Wardha Road".');
       }
@@ -433,6 +509,37 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
             >
               {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
             </button>
+          </div>
+        </div>
+
+        {/* Voice Language Selector (English / हिंदी / मराठी) */}
+        <div className="rounded-2xl bg-[#F2F1E8] border border-[#D7D4C5] p-3.5 flex flex-wrap items-center justify-between gap-2.5">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-[#5D5B54]">
+              Assistant Language
+            </p>
+            <p className="text-[11px] font-medium text-[#66635A]">
+              Speech recognition &amp; voice replies sync to both Web and Android APK.
+            </p>
+          </div>
+          <div className="inline-flex rounded-full bg-white border border-[#D7D4C5] p-1 gap-1">
+            {LANG_OPTIONS.map((opt) => {
+              const active = language === opt.code;
+              return (
+                <button
+                  key={opt.code}
+                  type="button"
+                  onClick={() => handleLanguageChange(opt.code)}
+                  className={`rounded-full px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                    active
+                      ? 'bg-[#1A1A1A] text-[#F7D15C]'
+                      : 'text-[#5D5B54] hover:text-[#1A1A1A]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -658,7 +765,7 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
               type="text"
               value={textInput}
               onChange={(e) => setTextInput(e.target.value)}
-              placeholder='Type: "take me to Wardha Road" or "hazards ahead"'
+              placeholder={`Type: "${LANG_OPTIONS.find((o) => o.code === language)?.sample || 'Take me to Wardha Road'}"`}
               className="cw-input text-xs py-2 bg-white flex-1"
             />
             <button

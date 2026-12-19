@@ -70,6 +70,7 @@ class CampaOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
 
     private fun speak(text: String) {
         if (!ttsReady || text.isBlank()) return
+        tts?.language = CampaBackendClient.getLocale(CampaBackendClient.getLanguage(this))
         tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "campa_nav_${System.currentTimeMillis()}")
     }
 
@@ -122,6 +123,7 @@ class CampaOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         val uLng = loc.longitude
 
         // Announce upcoming verified hazards within 120 m once each
+        val activeLang = CampaBackendClient.getLanguage(this)
         activeHazards.forEach { h ->
             if (h.reportId.isBlank() || spokenHazards.contains(h.reportId)) return@forEach
             val out = FloatArray(1)
@@ -129,7 +131,12 @@ class CampaOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             val dist = out[0]
             if (dist <= 120f) {
                 spokenHazards.add(h.reportId)
-                val warn = "Caution! Verified ${h.label} ${dist.toInt()} meters ahead."
+                val warn = CampaBackendClient.localized(
+                    activeLang,
+                    "Caution! Verified ${h.label} ${dist.toInt()} meters ahead.",
+                    "सावधान! आगे ${dist.toInt()} मीटर पर वेरिफाइड ${h.label} है।",
+                    "सावधान! पुढे ${dist.toInt()} मीटरवर तपासलेला ${h.label} आहे."
+                )
                 messageView?.text = warn
                 speak(warn)
             }
@@ -144,7 +151,12 @@ class CampaOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             Location.distanceBetween(uLat, uLng, step.lat, step.lng, out)
             if (out[0] <= 55f) {
                 spokenSteps.add(idx)
-                val cue = "Now: ${step.instruction}"
+                val cue = CampaBackendClient.localized(
+                    activeLang,
+                    "Now: ${step.instruction}",
+                    "अब: ${step.instruction}",
+                    "आता: ${step.instruction}"
+                )
                 messageView?.text = cue
                 speak(cue)
             }

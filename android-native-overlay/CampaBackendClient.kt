@@ -17,6 +17,7 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.Executors
 
 data class RouteStep(
@@ -55,13 +56,17 @@ object CampaBackendClient {
     private const val PREFS = "campa_assistant_prefs"
     private const val KEY_API_BASE = "api_base_url"
     private const val KEY_ID_TOKEN = "id_token"
+    private const val KEY_LANGUAGE = "assistant_language"
     private const val KEY_DEFAULT_EVER_SET = "default_assistant_ever_set"
     private const val DEFAULT_API_BASE = "https://campawalk.onrender.com"
+    const val LANG_EN = "en-IN"
+    const val LANG_HI = "hi-IN"
+    const val LANG_MR = "mr-IN"
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    fun saveAuth(context: Context, apiBaseUrl: String?, idToken: String?) {
+    fun saveAuth(context: Context, apiBaseUrl: String?, idToken: String?, language: String? = null) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val editor = prefs.edit()
         if (!apiBaseUrl.isNullOrBlank()) {
@@ -70,7 +75,45 @@ object CampaBackendClient {
         if (!idToken.isNullOrBlank()) {
             editor.putString(KEY_ID_TOKEN, idToken.trim())
         }
+        if (!language.isNullOrBlank()) {
+            editor.putString(KEY_LANGUAGE, normalizeLanguage(language))
+        }
         editor.apply()
+    }
+
+    fun normalizeLanguage(raw: String?): String {
+        val lower = (raw ?: "").trim().lowercase(Locale.ROOT)
+        return when {
+            lower.startsWith("mr") -> LANG_MR
+            lower.startsWith("hi") -> LANG_HI
+            else -> LANG_EN
+        }
+    }
+
+    fun saveLanguage(context: Context, language: String?) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_LANGUAGE, normalizeLanguage(language)).apply()
+    }
+
+    fun getLanguage(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return normalizeLanguage(prefs.getString(KEY_LANGUAGE, LANG_EN))
+    }
+
+    fun getLocale(language: String?): Locale {
+        return when (normalizeLanguage(language)) {
+            LANG_HI -> Locale("hi", "IN")
+            LANG_MR -> Locale("mr", "IN")
+            else -> Locale("en", "IN")
+        }
+    }
+
+    fun localized(language: String?, en: String, hi: String, mr: String): String {
+        return when (normalizeLanguage(language)) {
+            LANG_HI -> hi
+            LANG_MR -> mr
+            else -> en
+        }
     }
 
     fun getApiBase(context: Context): String {
@@ -95,21 +138,24 @@ object CampaBackendClient {
     }
 
     fun hasWakePhrase(raw: String): Boolean {
-        val lower = raw.lowercase()
+        val lower = raw.lowercase(Locale.ROOT)
         return listOf(
             "hey campa", "ok campa", "okay campa", "hi campa",
             "hey camper", "ok camper", "hi camper",
             "hey kampa", "ok kampa", "hi kampa",
-            "hey compass", "a campa", "hey campus"
+            "hey compass", "a campa", "hey campus",
+            "हे कॅम्पा", "हे कैंपा", "अरे कैंपा", "अरे कॅम्पा",
+            "हॅलो कॅम्पा", "हेलो कैंपा", "ओके कैंपा", "ओके कॅम्पा", "हे चंपा"
         ).any { lower.contains(it) }
     }
 
     fun stripWakePhrase(raw: String): String {
-        val regex = Regex(
-            "(?i)^.*?(?:hey|ok|okay|hi|a)\\s+(?:campa|camper|kampa|compass|campus)[,\\s.]*",
+        val enRegex = Regex(
+            "^.*?(?:hey|ok|okay|hi|a)\\s+(?:campa|camper|kampa|compass|campus)[,\\s.]*",
             setOf(RegexOption.IGNORE_CASE)
         )
-        return raw.replace(regex, "").trim()
+        val hiMrRegex = Regex("^.*?(?:हे|अरे|हॅलो|हेलो|ओके)\\s*(?:कॅम्पा|कैंपा|कम्पा|चंपा)[,\\s.]*")
+        return raw.replace(hiMrRegex, "").replace(enRegex, "").trim()
     }
 
     fun getBestLastLocation(context: Context): Location? {
@@ -181,8 +227,10 @@ object CampaBackendClient {
                     setRequestProperty("Authorization", "Bearer $idToken")
                 }
 
+                val lang = getLanguage(appCtx)
                 val payload = JSONObject().apply {
                     put("query", query.trim())
+                    put("language", lang)
                     if (loc != null) {
                         put("current_lat", loc.latitude)
                         put("current_lng", loc.longitude)

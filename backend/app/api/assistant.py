@@ -1,7 +1,7 @@
 import re
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.core.constants import HAZARD_CATEGORY_LABELS, HazardCategory, TravelCategory, VERIFIED_MAP_STATUSES
@@ -36,66 +36,181 @@ class AssistantQueryRequest(BaseModel):
     current_lat: Optional[float] = Field(None, ge=-90.0, le=90.0)
     current_lng: Optional[float] = Field(None, ge=-180.0, le=180.0)
     travel_category: Optional[TravelCategory] = None
+    language: Optional[str] = Field("en-IN", max_length=16)
 
 
-def _fmt_distance(meters: float) -> str:
+_HAZARD_LABELS_HI = {
+    "pothole": "गड्ढा",
+    "damaged_road": "खराब सड़क",
+    "poor_lighting": "कम रोशनी",
+    "unsafe_crossing": "असुरक्षित क्रॉसिंग",
+    "waterlogging": "जलभराव",
+    "road_obstruction": "सड़क रुकावट",
+    "dangerous_condition": "खतरनाक सड़क स्थिति",
+    "other": "सड़क खतरा",
+}
+
+_HAZARD_LABELS_MR = {
+    "pothole": "खड्डा",
+    "damaged_road": "खराब रस्ता",
+    "poor_lighting": "कमी प्रकाश",
+    "unsafe_crossing": "असुरक्षित क्रॉसिंग",
+    "waterlogging": "पाणी साचणे",
+    "road_obstruction": "रस्त्यात अडथळा",
+    "dangerous_condition": "धोकादायक रस्ता स्थिती",
+    "other": "रस्त्यावरील धोका",
+}
+
+
+def _resolve_lang(requested: Optional[str], text: str) -> str:
+    """Resolve response language ('en' | 'hi' | 'mr') from explicit setting or script hint."""
+    req = (requested or "").strip().lower()
+    if req.startswith("mr"):
+        return "mr"
+    if req.startswith("hi"):
+        return "hi"
+    # Auto-detect Marathi/Hindi when Devanagari script or unmistakable markers appear
+    if re.search(r"[\u0900-\u097F]", text):
+        if re.search(r"(ळ|घरी|घेऊन जा|जायचे|जायचं|धोका|खड्डा|अडथळा|पुढे|मदत|रस्ता|माझ्या|मला|कुठे|कॅम्पा)", text):
+            return "mr"
+        return "hi"
+    return "en"
+
+
+def _fmt_distance(meters: float, lang: str = "en") -> str:
     if meters >= 1000:
-        return f"{meters / 1000:.1f} kilometers"
-    return f"{int(round(meters))} meters"
+        km = f"{meters / 1000:.1f}"
+        if lang == "hi":
+            return f"{km} किलोमीटर"
+        if lang == "mr":
+            return f"{km} किलोमीटर"
+        return f"{km} kilometers"
+    m = int(round(meters))
+    if lang == "hi":
+        return f"{m} मीटर"
+    if lang == "mr":
+        return f"{m} मीटर"
+    return f"{m} meters"
 
 
-def _fmt_duration(seconds: float) -> str:
+def _fmt_duration(seconds: float, lang: str = "en") -> str:
     mins = max(1, int(round(seconds / 60)))
     if mins >= 60:
         hrs = mins // 60
         rem = mins % 60
+        if lang == "hi":
+            return f"{hrs} घंटे" + (f" और {rem} मिनट" if rem else "")
+        if lang == "mr":
+            return f"{hrs} तास" + (f" आणि {rem} मिनिटे" if rem else "")
         return f"{hrs} hour{'s' if hrs > 1 else ''}" + (f" and {rem} minutes" if rem else "")
+    if lang == "hi":
+        return f"{mins} मिनट"
+    if lang == "mr":
+        return f"{mins} मिनिटे"
     return f"{mins} minute{'s' if mins > 1 else ''}"
 
 
-def _hazard_label(cat: str) -> str:
+def _hazard_label(cat: str, lang: str = "en") -> str:
+    key = (cat or "").strip().lower()
+    if lang == "hi":
+        return _HAZARD_LABELS_HI.get(key, "सड़क खतरा")
+    if lang == "mr":
+        return _HAZARD_LABELS_MR.get(key, "रस्त्यावरील धोका")
     try:
         return HAZARD_CATEGORY_LABELS.get(HazardCategory(cat), "road hazard")
     except ValueError:
         return "road hazard"
 
 
-def _parse_intent(text: str) -> tuple[str, str]:
-    """Deterministic, transparent intent parser for CAMPA WALK road-safety voice commands."""
-    q = " ".join(text.strip().lower().split())
-    # Strip wake-word prefix (including common Indian-English STT spellings)
-    q = re.sub(
+def _strip_wake_prefix(q: str) -> str:
+    patterns = [
         r"^(?:hey|hi|ok|okay|a)\s+(?:campa|camper|kampa|compass|campus)[,\s.]*",
+        r"^(?:हे|अरे|हॅलो|हेलो|ओके)\s*(?:कॅम्पा|कैंपा|कम्पा|चंपा)[,\s.]*",
+    ]
+    out = q
+    for p in patterns:
+        out = re.sub(p, "", out, flags=re.IGNORECASE).strip()
+    return out
+
+
+def _clean_destination(raw: str) -> str:
+    """Trim trailing Hindi/Marathi/English postpositions so geocoding gets the clean place name."""
+    dest = raw.strip(" .,!?।")
+    dest = re.sub(
+        r"\s+(?:ले\s*चलो|लेकर\s*चलो|ले\s*जाओ|जाना\s*है|चलो|का\s*रास्ता|के\s*लिए\s*रास्ता|तक|घेऊन\s*जा|ला\s*घेऊन\s*जा|ला\s*जायचे\s*आहे|ला\s*जायचे|ला\s*जायचं|जायचे\s*आहे|जायचे|जायचं|पर्यंत\s*ने|कडे\s*ने|चा\s*रस्ता|ने|चल|le\s*chalo|le\s*jao|jana\s*hai|chalo|ka\s*rasta|la\s*gheun\s*ja|la\s*jayche|la\s*jaych|gheun\s*ja|jayche|cha\s*rasta|please)$",
         "",
-        q,
-    ).strip()
+        dest,
+        flags=re.IGNORECASE,
+    ).strip(" .,!?।")
+    dest = re.sub(r"(?:ला|पर्यंत|कडे)$", "", dest).strip(" .,!?।")
+    return dest
+
+
+def _parse_intent(text: str) -> tuple[str, str]:
+    """Deterministic multilingual intent parser (English, Hindi, Marathi + romanized)."""
+    q = " ".join(text.strip().lower().split())
+    q = _strip_wake_prefix(q)
     if not q:
         return "HELP", ""
 
-    if re.search(r"\b(go home|take me home|navigate home|route home|back home|head home|way home)\b", q):
+    # 1) Home intents (EN / HI / MR)
+    home_patterns = [
+        r"\b(go home|take me home|navigate home|route home|back home|head home|way home)\b",
+        r"(घर\s*जाना|घर\s*ले\s*चलो|घर\s*चलो|घर\s*का\s*रास्ता|घर\s*ले\s*जाओ)",
+        r"\b(ghar\s*jana|ghar\s*le\s*chalo|ghar\s*chalo|ghar\s*ka\s*rasta|ghar\s*le\s*jao|ghar\s*leja)\b",
+        r"(घरी\s*जायच|घरी\s*घेऊन\s*जा|घरी\s*ने|घरचा\s*रस्ता|घरी\s*चल)",
+        r"\b(ghari\s*jaych\w*|ghari\s*gheun\s*ja|ghari\s*ne|ghari\s*chal|gharcha\s*rasta)\b",
+    ]
+    if any(re.search(p, q) for p in home_patterns):
         return "GO_HOME", ""
 
-    dest_match = re.search(
+    # 2) Destination intents (EN / HI / MR)
+    dest_patterns = [
         r"(?:i want to go to|want to go to|take me to|go to|navigate to|route to|directions to|how do i get to|way to|head to|take me)\s+(.+)",
-        q,
-    )
-    if dest_match:
-        dest = dest_match.group(1).strip(" .,!?")
-        if dest in ("home", "my home", "my house"):
-            return "GO_HOME", ""
-        if dest:
+        r"(?:मुझे|हमें|हमको)\s+(.+?)\s+(?:ले\s*चलो|लेकर\s*चलो|ले\s*जाओ|जाना\s*है|चलो|का\s*रास्ता|के\s*लिए\s*रास्ता|तक)",
+        r"(.+?)\s+(?:ले\s*चलो|लेकर\s*चलो|ले\s*जाओ|जाना\s*है|का\s*रास्ता|के\s*लिए\s*रास्ता)$",
+        r"(?:मला|आम्हाला)\s+(.+?)\s+(?:ला\s*घेऊन\s*जा|ला\s*जायचे\s*आहे|ला\s*जायचे|ला\s*जायचं|घेऊन\s*जा|जायचे|जायचं|पर्यंत\s*ने|कडे\s*ने|चा\s*रस्ता|ने)",
+        r"(.+?)\s+(?:ला\s*घेऊन\s*जा|ला\s*जायचे\s*आहे|ला\s*जायचे|ला\s*जायचं|घेऊन\s*जा|पर्यंत\s*ने|कडे\s*ने|चा\s*रस्ता)$",
+        r"(?:mujhe|hame)\s+(.+?)\s+(?:le\s*chalo|le\s*jao|jana\s*hai|chalo|ka\s*rasta)",
+        r"(?:mala|amhala)\s+(.+?)\s+(?:la\s*gheun\s*ja|la\s*jayche|la\s*jaych|gheun\s*ja|jayche|ne|cha\s*rasta)",
+        r"(.+?)\s+(?:le\s*chalo|le\s*jao|jana\s*hai|ka\s*rasta|la\s*gheun\s*ja|la\s*jayche|la\s*jaych|cha\s*rasta)$",
+    ]
+    for pattern in dest_patterns:
+        m = re.search(pattern, q)
+        if m:
+            dest = _clean_destination(m.group(1))
+            if not dest:
+                continue
+            if dest in ("home", "my home", "my house", "घर", "घरी", "ghar", "ghari", "माझ्या घरी", "मेरे घर"):
+                return "GO_HOME", ""
             return "GO_DESTINATION", dest
 
-    if re.search(
+    # 3) Hazard check intents (EN / HI / MR)
+    hazard_patterns = [
         r"\b(hazard|pothole|block|roadblock|obstacle|waterlog|danger|safe|alert|ahead|near me|around me)\b",
-        q,
-    ):
+        r"(खतरा|गड्ढ|जाम|रुकावट|पानी|आगे|सुरक्षित|रास्ता\s*बंद|सावधान|धोका|खड्ड|अडथळा|पाणी|पुढे|रस्ता\s*बंद)",
+        r"\b(khatra|gaddh|rukawat|paani|rasta\s*band|aage|dhoka|khadd|adthala|pudhe|surakshit)\b",
+    ]
+    if any(re.search(p, q) for p in hazard_patterns):
         return "HAZARDS_AHEAD", ""
 
-    if re.search(r"\b(help|what can you do|commands|who are you)\b", q):
+    # 4) Help intents (EN / HI / MR)
+    help_patterns = [
+        r"\b(help|what can you do|commands|who are you|madad|madat)\b",
+        r"(मदद|सहायता|मदत|क्या\s*कर\s*सकते|काय\s*करू)",
+    ]
+    if any(re.search(p, q) for p in help_patterns):
         return "HELP", ""
 
     return "OUT_OF_DOMAIN", q
+
+
+def _t(lang: str, en: str, hi: str, mr: str) -> str:
+    if lang == "hi":
+        return hi
+    if lang == "mr":
+        return mr
+    return en
 
 
 def _verified_hazards_for_institute(institute_id: str) -> List[Dict[str, Any]]:
@@ -144,17 +259,21 @@ async def query_campa_assistant(
     user: AuthenticatedUser = Depends(require_student),
 ):
     """
-    Real domain-grounded voice co-pilot endpoint for Android ('Hey Campa') and web demo.
+    Domain-grounded multilingual voice co-pilot endpoint (English, Hindi, Marathi).
     Never fabricates routes, turn instructions, or roadblocks.
     """
+    lang = _resolve_lang(payload.language, payload.query)
     intent, arg = _parse_intent(payload.query)
 
     if intent == "HELP":
         return {
             "intent": "HELP",
-            "spoken_reply": (
-                "Hi, I am Campa, your road safety co-pilot. You can ask me: "
-                "Take me home, Navigate to a place, or Are there any hazards ahead?"
+            "language": lang,
+            "spoken_reply": _t(
+                lang,
+                "Hi, I am Campa, your road safety co-pilot. You can ask me: Take me home, Navigate to a place, or Are there any hazards ahead?",
+                "नमस्ते, मैं कैंपा हूँ, आपका रोड सेफ्टी को-पायलट। आप बोल सकते हैं: मुझे घर ले चलो, वर्धा रोड ले चलो, या आगे कोई खतरा है?",
+                "नमस्कार, मी कॅम्पा आहे, तुमचा रोड सेफ्टी को-पायलट. तुम्ही म्हणू शकता: मला घरी घेऊन जा, वर्धा रोडला घेऊन जा, किंवा पुढे काही धोका आहे का?",
             ),
             "steps": [],
             "hazards_ahead": [],
@@ -164,9 +283,12 @@ async def query_campa_assistant(
     if intent == "OUT_OF_DOMAIN":
         return {
             "intent": "OUT_OF_DOMAIN",
-            "spoken_reply": (
-                "I can only help with CAMPA WALK road safety, route navigation, "
-                "and verified hazard alerts. Try saying: Take me home, or Any hazards ahead?"
+            "language": lang,
+            "spoken_reply": _t(
+                lang,
+                "I can only help with CAMPA WALK road safety, route navigation, and verified hazard alerts. Try saying: Take me home, or Any hazards ahead?",
+                "मैं केवल CAMPA WALK रोड सेफ्टी, रूट नेविगेशन और वेरिफाइड खतरों में मदद कर सकता हूँ। बोलकर देखें: घर ले चलो, या आगे कोई खतरा है?",
+                "मी फक्त CAMPA WALK रस्ता सुरक्षा, मार्ग मार्गदर्शन आणि तपासलेल्या धोक्यांसाठी मदत करू शकतो. म्हणून पहा: मला घरी घेऊन जा, किंवा पुढे काही धोका आहे का?",
             ),
             "steps": [],
             "hazards_ahead": [],
@@ -181,13 +303,15 @@ async def query_campa_assistant(
 
         if payload.current_lat is None or payload.current_lng is None:
             count = len(verified)
-            msg = (
-                f"I don't have your GPS location yet, so I cannot measure exact distance. "
-                f"There are currently {count} verified active hazard report{'s' if count != 1 else ''} "
-                "recorded by your institution."
+            msg = _t(
+                lang,
+                f"I don't have your GPS location yet, so I cannot measure exact distance. There are currently {count} verified active hazard report{'s' if count != 1 else ''} recorded by your institution.",
+                f"अभी मुझे आपकी GPS लोकेशन नहीं मिली है, इसलिए सही दूरी नहीं बता सकता। आपके संस्थान में अभी {count} वेरिफाइड खतरे दर्ज हैं।",
+                f"अजून तुमचे GPS लोकेशन मिळाले नाही, त्यामुळे अचूक अंतर सांगता येत नाही. तुमच्या संस्थेत सध्या {count} तपासलेले धोके नोंदवलेले आहेत.",
             )
             return {
                 "intent": "HAZARDS_AHEAD",
+                "language": lang,
                 "spoken_reply": msg,
                 "steps": [],
                 "hazards_ahead": [],
@@ -210,7 +334,7 @@ async def query_campa_assistant(
                     {
                         "report_id": h.get("reportId"),
                         "category": h.get("category"),
-                        "label": h.get("categoryLabel") or _hazard_label(str(h.get("category"))),
+                        "label": _hazard_label(str(h.get("category")), lang),
                         "location_label": h.get("locationLabel") or "",
                         "latitude": float(h["latitude"]),
                         "longitude": float(h["longitude"]),
@@ -220,25 +344,43 @@ async def query_campa_assistant(
         nearby.sort(key=lambda x: x["distance_meters"])
 
         if not nearby:
-            spoken = (
-                "No verified hazards are reported within 1 kilometer of your current position. "
-                "Please remain alert, as unverified or unreported hazards may still exist."
+            spoken = _t(
+                lang,
+                "No verified hazards are reported within 1 kilometer of your current position. Please remain alert, as unverified or unreported hazards may still exist.",
+                "आपकी लोकेशन से 1 किलोमीटर के अंदर कोई वेरिफाइड खतरा दर्ज नहीं है। कृपया फिर भी सावधान रहें, क्योंकि बिना दर्ज खतरे हो सकते हैं।",
+                "तुमच्या ठिकाणापासून 1 किलोमीटरच्या आत कोणताही तपासलेला धोका नोंदवलेला नाही. तरीही काळजीपूर्वक प्रवास करा, कारण न नोंदवलेले धोके असू शकतात.",
             )
         else:
             top = nearby[:3]
-            parts = [
-                f"{item['label']} {_fmt_distance(item['distance_meters'])} away"
-                + (f" near {item['location_label']}" if item["location_label"] else "")
-                for item in top
-            ]
-            spoken = (
-                f"Caution: I found {len(nearby)} verified hazard{'s' if len(nearby) != 1 else ''} nearby. "
-                + "; ".join(parts)
-                + ". Keep your eyes on the road."
-            )
+            if lang == "hi":
+                parts = [
+                    f"{item['label']} {_fmt_distance(item['distance_meters'], lang)} दूर"
+                    + (f" ({item['location_label']})" if item["location_label"] else "")
+                    for item in top
+                ]
+                spoken = f"सावधान: आपके पास {len(nearby)} वेरिफाइड खतरे हैं। " + "; ".join(parts) + "। सड़क पर ध्यान रखें।"
+            elif lang == "mr":
+                parts = [
+                    f"{item['label']} {_fmt_distance(item['distance_meters'], lang)} वर"
+                    + (f" ({item['location_label']})" if item["location_label"] else "")
+                    for item in top
+                ]
+                spoken = f"सावधान: तुमच्या जवळ {len(nearby)} तपासलेले धोके आहेत. " + "; ".join(parts) + ". रस्त्यावर लक्ष ठेवा."
+            else:
+                parts = [
+                    f"{item['label']} {_fmt_distance(item['distance_meters'], lang)} away"
+                    + (f" near {item['location_label']}" if item["location_label"] else "")
+                    for item in top
+                ]
+                spoken = (
+                    f"Caution: I found {len(nearby)} verified hazard{'s' if len(nearby) != 1 else ''} nearby. "
+                    + "; ".join(parts)
+                    + ". Keep your eyes on the road."
+                )
 
         return {
             "intent": "HAZARDS_AHEAD",
+            "language": lang,
             "spoken_reply": spoken,
             "steps": [],
             "hazards_ahead": nearby,
@@ -249,9 +391,12 @@ async def query_campa_assistant(
     if payload.current_lat is None or payload.current_lng is None:
         return {
             "intent": intent,
-            "spoken_reply": (
-                "I need your live GPS location before I can calculate your route. "
-                "Please enable location permission and ask again."
+            "language": lang,
+            "spoken_reply": _t(
+                lang,
+                "I need your live GPS location before I can calculate your route. Please enable location permission and ask again.",
+                "रूट बताने के लिए मुझे आपकी लाइव GPS लोकेशन चाहिए। कृपया लोकेशन परमिशन चालू करके दोबारा बोलें।",
+                "मार्ग सांगण्यासाठी मला तुमचे लाइव्ह GPS लोकेशन हवे आहे. कृपया लोकेशन परवानगी सुरू करून पुन्हा बोला.",
             ),
             "steps": [],
             "hazards_ahead": [],
@@ -267,9 +412,12 @@ async def query_campa_assistant(
         if not home:
             return {
                 "intent": "GO_HOME_MISSING",
-                "spoken_reply": (
-                    "You have not saved your Home address yet. "
-                    "Please open the Campa Assistant panel or your Profile to save Home first."
+                "language": lang,
+                "spoken_reply": _t(
+                    lang,
+                    "You have not saved your Home address yet. Please open your Profile and save your Home location first.",
+                    "आपने अभी तक अपना घर सेव नहीं किया है। कृपया पहले प्रोफाइल में जाकर अपनी घर की लोकेशन सेव करें।",
+                    "तुम्ही अजून तुमचे घर सेव्ह केलेले नाही. कृपया आधी प्रोफाइलमध्ये जाऊन तुमचे घराचे लोकेशन सेव्ह करा.",
                 ),
                 "steps": [],
                 "hazards_ahead": [],
@@ -277,14 +425,20 @@ async def query_campa_assistant(
             }
         dest_lat = float(home["latitude"])
         dest_lng = float(home["longitude"])
-        dest_label = home.get("label") or "Home"
+        dest_label = home.get("label") or _t(lang, "Home", "घर", "घर")
     else:
         try:
             places = await geocode_place(arg, limit=1)
         except RoutingServiceError as exc:
             return {
                 "intent": "ERROR",
-                "spoken_reply": f"I could not look up {arg} right now. {exc}",
+                "language": lang,
+                "spoken_reply": _t(
+                    lang,
+                    f"I could not look up {arg} right now. {exc}",
+                    f"अभी {arg} को खोज नहीं पा रहा हूँ। कृपया थोड़ी देर बाद प्रयास करें।",
+                    f"सध्या {arg} शोधता येत नाही. कृपया थोड्या वेळाने पुन्हा प्रयत्न करा.",
+                ),
                 "steps": [],
                 "hazards_ahead": [],
                 "route": None,
@@ -292,7 +446,13 @@ async def query_campa_assistant(
         if not places:
             return {
                 "intent": "NOT_FOUND",
-                "spoken_reply": f"I could not find a location called {arg}. Please try a clearer place name.",
+                "language": lang,
+                "spoken_reply": _t(
+                    lang,
+                    f"I could not find a location called {arg}. Please try a clearer place name.",
+                    f"मुझे {arg} नाम की कोई जगह नहीं मिली। कृपया साफ नाम बताएं।",
+                    f"मला {arg} नावाचे ठिकाण सापडले नाही. कृपया स्पष्ट नाव सांगा.",
+                ),
                 "steps": [],
                 "hazards_ahead": [],
                 "route": None,
@@ -301,7 +461,6 @@ async def query_campa_assistant(
         dest_lng = float(places[0]["lng"])
         dest_label = places[0].get("display_name", arg).split(",")[0]
 
-    # Pick supported travel category (never silently substitute two_wheeler on ORS)
     category = payload.travel_category
     if category is None:
         try:
@@ -320,9 +479,12 @@ async def query_campa_assistant(
     except UnsupportedProfileError:
         return {
             "intent": "UNSUPPORTED_PROFILE",
-            "spoken_reply": (
-                f"OpenRouteService does not provide a dedicated voice routing profile for "
-                f"{category.value.replace('_', ' ')}. Please switch to pedestrian, cyclist, or car mode."
+            "language": lang,
+            "spoken_reply": _t(
+                lang,
+                f"OpenRouteService does not provide a dedicated voice routing profile for {category.value.replace('_', ' ')}. Please switch to pedestrian, cyclist, or car mode.",
+                "अभी चुने गए वाहन प्रकार के लिए अलग वॉइस रूट उपलब्ध नहीं है। कृपया पैदल, साइकिल या कार मोड चुनें।",
+                "सध्या निवडलेल्या प्रवास प्रकारासाठी स्वतंत्र व्हॉइस मार्ग उपलब्ध नाही. कृपया पायी, सायकल किंवा कार मोड निवडा.",
             ),
             "steps": [],
             "hazards_ahead": [],
@@ -331,13 +493,18 @@ async def query_campa_assistant(
     except RoutingServiceError as exc:
         return {
             "intent": "ERROR",
-            "spoken_reply": f"I could not fetch a live route right now. {exc}",
+            "language": lang,
+            "spoken_reply": _t(
+                lang,
+                f"I could not fetch a live route right now. {exc}",
+                "अभी लाइव रूट नहीं मिल पा रहा है। कृपया थोड़ी देर बाद दोबारा कोशिश करें।",
+                "सध्या लाइव्ह मार्ग मिळत नाही. कृपया थोड्या वेळाने पुन्हा प्रयत्न करा.",
+            ),
             "steps": [],
             "hazards_ahead": [],
             "route": None,
         }
 
-    # Match verified hazards along the live route & attempt real avoid_polygons detour
     verified = _verified_hazards_for_institute(user.institute_id)
     polyline = route["coordinates"]
     on_route_hazards: List[Dict[str, Any]] = []
@@ -355,7 +522,7 @@ async def query_campa_assistant(
                 {
                     "report_id": h.get("reportId"),
                     "category": h.get("category"),
-                    "label": h.get("categoryLabel") or _hazard_label(str(h.get("category"))),
+                    "label": _hazard_label(str(h.get("category")), lang),
                     "location_label": h.get("locationLabel") or "",
                     "latitude": hlat,
                     "longitude": hlng,
@@ -398,36 +565,45 @@ async def query_campa_assistant(
             except RoutingServiceError:
                 detour_used = False
 
-    dist_text = _fmt_distance(route["distance_meters"])
-    dur_text = _fmt_duration(route["duration_seconds"])
+    dist_text = _fmt_distance(route["distance_meters"], lang)
+    dur_text = _fmt_duration(route["duration_seconds"], lang)
     first_step = route["steps"][0]["instruction"] if route["steps"] else ""
 
     if detour_used:
         first_haz = on_route_hazards[0]
-        spoken = (
-            f"Caution: there is a verified {first_haz['label']} along the normal path, "
-            f"so I rerouted you around it to {dest_label}. "
-            f"Distance is {dist_text}, about {dur_text}."
+        spoken = _t(
+            lang,
+            f"Caution: there is a verified {first_haz['label']} along the normal path, so I rerouted you around it to {dest_label}. Distance is {dist_text}, about {dur_text}.",
+            f"सावधान: सामान्य रास्ते पर वेरिफाइड {first_haz['label']} है, इसलिए मैंने आपको {dest_label} के लिए वैकल्पिक रास्ते से मोड़ा है। दूरी {dist_text} है, समय लगभग {dur_text} लगेगा।",
+            f"सावधान: नेहमीच्या रस्त्यावर तपासलेला {first_haz['label']} आहे, म्हणून मी तुम्हाला {dest_label} साठी पर्यायी मार्ग दिला आहे. अंतर {dist_text} आहे, सुमारे {dur_text} लागतील.",
         )
     elif on_route_hazards:
         first_haz = on_route_hazards[0]
-        spoken = (
-            f"Route to {dest_label} is {dist_text}, about {dur_text}. "
-            f"Warning: {len(on_route_hazards)} verified hazard"
-            f"{'s are' if len(on_route_hazards) != 1 else ' is'} near your path, "
-            f"starting with {first_haz['label']} {_fmt_distance(first_haz['distance_from_user_meters'])} away."
+        spoken = _t(
+            lang,
+            f"Route to {dest_label} is {dist_text}, about {dur_text}. Warning: {len(on_route_hazards)} verified hazard{'s are' if len(on_route_hazards) != 1 else ' is'} near your path, starting with {first_haz['label']} {_fmt_distance(first_haz['distance_from_user_meters'], lang)} away.",
+            f"{dest_label} की दूरी {dist_text} है, लगभग {dur_text} लगेंगे। चेतावनी: रास्ते पर {len(on_route_hazards)} वेरिफाइड खतरे हैं, पहला {first_haz['label']} {_fmt_distance(first_haz['distance_from_user_meters'], lang)} आगे है।",
+            f"{dest_label} चे अंतर {dist_text} आहे, सुमारे {dur_text} लागतील. चेतावणी: मार्गावर {len(on_route_hazards)} तपासलेले धोके आहेत, पहिला {first_haz['label']} {_fmt_distance(first_haz['distance_from_user_meters'], lang)} पुढे आहे.",
         )
     else:
-        spoken = (
-            f"Route to {dest_label} is {dist_text}, about {dur_text}. "
-            "No verified hazards are reported on this path."
+        spoken = _t(
+            lang,
+            f"Route to {dest_label} is {dist_text}, about {dur_text}. No verified hazards are reported on this path.",
+            f"{dest_label} की दूरी {dist_text} है, लगभग {dur_text} लगेंगे। इस रास्ते पर कोई वेरिफाइड खतरा दर्ज नहीं है।",
+            f"{dest_label} चे अंतर {dist_text} आहे, सुमारे {dur_text} लागतील. या मार्गावर कोणताही तपासलेला धोका नोंदवलेला नाही.",
         )
 
     if first_step:
-        spoken += f" First step: {first_step}."
+        spoken += _t(
+            lang,
+            f" First step: {first_step}.",
+            f" पहला निर्देश: {first_step}।",
+            f" पहिली सूचना: {first_step}.",
+        )
 
     return {
         "intent": intent,
+        "language": lang,
         "destination_label": dest_label,
         "detour_used": detour_used,
         "spoken_reply": spoken,
@@ -440,7 +616,10 @@ async def query_campa_assistant(
             "coordinates": route["coordinates"],
             "is_hazard_detour": route["is_hazard_detour"],
         },
-        "disclaimer": (
-            "Campa is an assistive voice guide. Always keep your eyes on the road and follow traffic laws."
+        "disclaimer": _t(
+            lang,
+            "Campa is an assistive voice guide. Always keep your eyes on the road and follow traffic laws.",
+            "कैंपा एक सहायक वॉइस गाइड है। हमेशा सड़क पर ध्यान रखें और यातायात नियमों का पालन करें।",
+            "कॅम्पा हा सहाय्यक व्हॉइस गाइड आहे. नेहमी रस्त्यावर लक्ष ठेवा आणि वाहतूक नियमांचे पालन करा.",
         ),
     }

@@ -27,8 +27,21 @@ class CampaAssistantPlugin : Plugin() {
     fun syncAuth(call: PluginCall) {
         val apiBase = call.getString("apiBaseUrl")
         val idToken = call.getString("idToken")
-        CampaBackendClient.saveAuth(context, apiBase, idToken)
+        val language = call.getString("language")
+        CampaBackendClient.saveAuth(context, apiBase, idToken, language)
         call.resolve()
+    }
+
+    @PluginMethod
+    fun setLanguage(call: PluginCall) {
+        val language = call.getString("language")
+        CampaBackendClient.saveLanguage(context, language)
+        call.resolve(JSObject().apply { put("language", CampaBackendClient.getLanguage(context)) })
+    }
+
+    @PluginMethod
+    fun getLanguage(call: PluginCall) {
+        call.resolve(JSObject().apply { put("language", CampaBackendClient.getLanguage(context)) })
     }
 
     @PluginMethod
@@ -129,7 +142,8 @@ class CampaAssistantPlugin : Plugin() {
     fun launchAssistantNow(call: PluginCall) {
         val apiBase = call.getString("apiBaseUrl")
         val idToken = call.getString("idToken")
-        CampaBackendClient.saveAuth(context, apiBase, idToken)
+        val language = call.getString("language")
+        CampaBackendClient.saveAuth(context, apiBase, idToken, language)
         val intent = Intent(context, CampaAssistantActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             putExtra(CampaAssistantActivity.EXTRA_AUTO_LISTEN, true)
@@ -142,7 +156,8 @@ class CampaAssistantPlugin : Plugin() {
     fun startWakeWord(call: PluginCall) {
         val apiBase = call.getString("apiBaseUrl") ?: ""
         val authToken = call.getString("idToken") ?: ""
-        CampaBackendClient.saveAuth(context, apiBase, authToken)
+        val language = call.getString("language")
+        CampaBackendClient.saveAuth(context, apiBase, authToken, language)
 
         val micGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (!micGranted) {

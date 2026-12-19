@@ -62,10 +62,11 @@ class CampaWakeService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Save fresh auth/URL when provided by Capacitor plugin
+        // Save fresh auth/URL/language when provided by Capacitor plugin
         val apiBase = intent?.getStringExtra("apiBaseUrl")
         val idToken = intent?.getStringExtra("idToken")
-        CampaBackendClient.saveAuth(this, apiBase, idToken)
+        val language = intent?.getStringExtra("language")
+        CampaBackendClient.saveAuth(this, apiBase, idToken, language)
 
         // Android 14+ throws SecurityException if starting microphone FGS without RECORD_AUDIO
         val micGranted = ContextCompat.checkSelfPermission(
@@ -96,6 +97,7 @@ class CampaWakeService : Service(), TextToSpeech.OnInitListener {
 
     private fun speak(text: String) {
         if (!ttsReady || text.isBlank()) return
+        tts?.language = CampaBackendClient.getLocale(CampaBackendClient.getLanguage(this))
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "campa_wake_tts")
     }
 
@@ -195,11 +197,18 @@ class CampaWakeService : Service(), TextToSpeech.OnInitListener {
                             if (inlineCmd.length >= 3) {
                                 executeVoiceCommand(inlineCmd)
                             } else {
-                                // Wake-word only — acknowledge & wait for their actual command
+                                // Wake-word only — acknowledge in active language & wait for command
+                                val lang = CampaBackendClient.getLanguage(this@CampaWakeService)
+                                val ask = CampaBackendClient.localized(
+                                    lang,
+                                    "Yes? Where would you like to go?",
+                                    "जी बोलिए, कहाँ जाना है?",
+                                    "हो बोला, कुठे जायचे आहे?"
+                                )
                                 mode = Mode.WAITING_FOR_COMMAND
-                                updateOverlay("Yes? Where would you like to go?")
-                                speak("Yes? Where would you like to go?")
-                                scheduleRestart(1600L)
+                                updateOverlay(ask)
+                                speak(ask)
+                                scheduleRestart(1800L)
                             }
                         } else {
                             scheduleRestart(400L)
@@ -217,9 +226,11 @@ class CampaWakeService : Service(), TextToSpeech.OnInitListener {
             })
         }
 
+        val activeLang = CampaBackendClient.getLanguage(this)
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, activeLang)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, activeLang)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
