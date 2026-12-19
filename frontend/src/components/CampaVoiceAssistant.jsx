@@ -60,10 +60,8 @@ function getNativeCampaPlugin() {
   return window.Capacitor?.Plugins?.CampaAssistant || null;
 }
 
-const DEFAULT_EVER_SET_KEY = 'cw_default_assistant_ever_set';
-
-export function CampaVoiceAssistant() {
-  const [open, setOpen] = useState(false);
+export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {}) {
+  const [open, setOpen] = useState(embedded);
   const [listening, setListening] = useState(false);
   const [wakeMode, setWakeMode] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -71,7 +69,7 @@ export function CampaVoiceAssistant() {
   const [transcript, setTranscript] = useState('');
   const [textInput, setTextInput] = useState('');
   const [reply, setReply] = useState(
-    'Tap the mic or type: "Take me home", "Go to Sitabuldi", or "Any hazards ahead?"'
+    'Tap Speak or type: "Take me home", "Go to Wardha Road", or "Any hazards ahead?"'
   );
   const [activeRoute, setActiveRoute] = useState(null);
   const [steps, setSteps] = useState([]);
@@ -81,13 +79,7 @@ export function CampaVoiceAssistant() {
   const [savingHome, setSavingHome] = useState(false);
   const [nativeWakeActive, setNativeWakeActive] = useState(false);
   const [isDefaultAssistant, setIsDefaultAssistant] = useState(false);
-  const [hiddenForever, setHiddenForever] = useState(() => {
-    try {
-      return typeof window !== 'undefined' && window.localStorage.getItem(DEFAULT_EVER_SET_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
+  const [permStatus, setPermStatus] = useState({ microphone: null, location: null, overlay: null });
   const [statusNote, setStatusNote] = useState('');
 
   const recRef = useRef(null);
@@ -110,17 +102,18 @@ export function CampaVoiceAssistant() {
     }
     try {
       const def = await nativePlugin.isDefaultAssistant();
-      const nowDefault = Boolean(def?.isDefault);
-      const everSet = Boolean(def?.everSet || nowDefault);
-      setIsDefaultAssistant(nowDefault);
-      if (everSet) {
-        try {
-          window.localStorage.setItem(DEFAULT_EVER_SET_KEY, '1');
-        } catch {
-          // ignore
-        }
-        setHiddenForever(true);
-        setOpen(false);
+      setIsDefaultAssistant(Boolean(def?.isDefault));
+    } catch {
+      // ignore
+    }
+    try {
+      const perms = await nativePlugin.checkPermissionsStatus();
+      if (perms) {
+        setPermStatus({
+          microphone: Boolean(perms.microphone),
+          location: Boolean(perms.location),
+          overlay: Boolean(perms.overlay),
+        });
       }
     } catch {
       // ignore
@@ -148,13 +141,14 @@ export function CampaVoiceAssistant() {
   }, [nativePlugin, syncNativeAuth]);
 
   useEffect(() => {
-    if (!open) return;
+    if (syncOnly) return;
+    if (!embedded && !open) return;
     syncNativeAuth();
     api
       .getHomeLocation()
       .then((res) => setHome(res?.home || null))
       .catch(() => {});
-  }, [open, syncNativeAuth]);
+  }, [syncOnly, embedded, open, syncNativeAuth]);
 
   const sendCommand = useCallback(
     async (rawText) => {
@@ -389,10 +383,296 @@ export function CampaVoiceAssistant() {
     }
   };
 
-  // Once user sets CAMPA WALK as Android's default assistant app, hide the in-app button
-  // permanently (token sync above stays active invisibly). Only reinstalling brings it back.
-  if (nativePlugin && hiddenForever) {
+  // Invisible background mode used by StudentLayout to keep Firebase ID token synced for Android
+  if (syncOnly) {
     return null;
+  }
+
+  // Embedded Settings Panel mode used inside Student Profile
+  if (embedded) {
+    return (
+      <section className="cw-card p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-10 h-10 rounded-full bg-[#1A1A1A] text-[#F7D15C] flex items-center justify-center shrink-0">
+              <Mic className="w-5 h-5" />
+            </span>
+            <div className="min-w-0">
+              <h3 className="text-lg font-black text-bordeaux leading-tight">
+                Hey Campa Assistant Settings
+              </h3>
+              <p className="text-xs font-medium text-charcoal-light">
+                {thinking
+                  ? 'Analyzing live route & verified hazards...'
+                  : 'Configure default assistant trigger, wake word, Home address, and voice test.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {nativePlugin && (
+              <span
+                className={`rounded-full px-3 py-1 text-[11px] font-bold ${
+                  isDefaultAssistant
+                    ? 'bg-[#C7DE74] text-[#1A1A1A]'
+                    : 'bg-[#F2F1E8] border border-[#D7D4C5] text-[#5D5B54]'
+                }`}
+              >
+                {isDefaultAssistant ? 'Default: ON' : 'Not Default'}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (!muted && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+                setMuted((m) => !m);
+              }}
+              className="w-9 h-9 rounded-full bg-[#F2F1E8] border border-[#D7D4C5] text-[#1A1A1A] flex items-center justify-center hover:bg-[#F7D15C] transition-colors"
+              aria-label={muted ? 'Unmute voice' : 'Mute voice'}
+              title={muted ? 'Unmute voice responses' : 'Mute voice responses'}
+            >
+              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+          </div>
+        </div>
+
+        {/* Native Android Assistant Controls */}
+        {nativePlugin ? (
+          <div className="rounded-2xl bg-[#F2F1E8] border border-[#D7D4C5] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold uppercase tracking-wider text-[#6E46F4] flex items-center gap-1.5">
+                <Smartphone className="w-4 h-4" />
+                Android System Integration
+              </p>
+              <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
+                <span
+                  className={`rounded-full px-2 py-0.5 ${
+                    permStatus.microphone ? 'bg-[#C7DE74] text-[#1A1A1A]' : 'bg-white border border-[#D7D4C5] text-[#5D5B54]'
+                  }`}
+                >
+                  Mic: {permStatus.microphone ? 'OK' : 'Off'}
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 ${
+                    permStatus.location ? 'bg-[#C7DE74] text-[#1A1A1A]' : 'bg-white border border-[#D7D4C5] text-[#5D5B54]'
+                  }`}
+                >
+                  GPS: {permStatus.location ? 'OK' : 'Off'}
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 ${
+                    permStatus.overlay ? 'bg-[#C7DE74] text-[#1A1A1A]' : 'bg-white border border-[#D7D4C5] text-[#5D5B54]'
+                  }`}
+                >
+                  Overlay: {permStatus.overlay ? 'OK' : 'Off'}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={handleSetDefaultAssistant}
+                className="cw-pill-btn w-full py-2.5 text-xs bg-[#1A1A1A] text-[#F7D15C]"
+              >
+                {isDefaultAssistant
+                  ? 'Default Assistant Settings (Power/Home)'
+                  : 'Set CAMPA as Default Assistant'}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleNativeAndroidWake}
+                className={`cw-pill-btn w-full py-2.5 text-xs ${
+                  nativeWakeActive ? 'bg-[#D05B50] text-white' : 'bg-[#6E46F4] text-white'
+                }`}
+              >
+                <Mic className="w-3.5 h-3.5" />
+                {nativeWakeActive ? 'Stop "Hey Campa" Wake Word' : 'Enable "Hey Campa" Wake Word'}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleLaunchNativeAssistant}
+              className="cw-pill-btn w-full py-2 text-xs bg-white border border-[#D7D4C5] text-[#1A1A1A]"
+            >
+              Test Floating Voice Overlay
+            </button>
+
+            <p className="text-[11px] font-medium text-[#5D5B54] leading-snug">
+              Once CAMPA WALK Assistant is selected as your default digital assistant, holding the
+              Power or Home button opens only the floating overlay over any app without launching
+              the full app.
+            </p>
+          </div>
+        ) : (
+          <div className="rounded-2xl bg-[#F2F1E8] border border-[#D7D4C5] px-4 py-3 text-xs font-medium text-[#5D5B54]">
+            System-level Default Assistant (Power/Home button) and background &ldquo;Hey Campa&rdquo;
+            wake word are available in the <strong>Android APK</strong>. You can still configure Home
+            and test voice commands below.
+          </div>
+        )}
+
+        {/* Saved Home Address for "Take me home" */}
+        <div className="rounded-2xl bg-[#FCF1C9] p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-bold text-[#1A1A1A] flex items-center gap-1.5">
+              <Home className="w-4 h-4 shrink-0" />
+              {home ? `Saved Home: ${home.label}` : 'Home address not saved yet'}
+            </p>
+            <button
+              type="button"
+              disabled={savingHome}
+              onClick={handleSaveHomeFromGps}
+              className="rounded-full bg-[#1A1A1A] text-white px-3 py-1.5 text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+            >
+              {savingHome ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <LocateFixed className="w-3.5 h-3.5" />}
+              Set Current GPS as Home
+            </button>
+          </div>
+          <input
+            type="text"
+            value={homeLabelInput}
+            onChange={(e) => setHomeLabelInput(e.target.value)}
+            placeholder="Optional Home label (e.g., My Hostel, Dharampeth Home)"
+            className="cw-input text-xs py-2 bg-white"
+          />
+        </div>
+
+        {/* Status Feedback */}
+        {statusNote && (
+          <p className="rounded-2xl bg-[#EDE8FE] px-3.5 py-2 text-xs font-bold text-[#4A28B8]">
+            {statusNote}
+          </p>
+        )}
+
+        {/* In-Profile Quick Voice / Text Test */}
+        <div className="rounded-2xl bg-[#F2F1E8] border border-[#D7D4C5] p-4 space-y-3">
+          <p className="text-xs font-bold uppercase tracking-wider text-[#5D5B54]">
+            Quick Assistant Test
+          </p>
+
+          {transcript && (
+            <div className="rounded-2xl bg-[#EDE8FE] px-3.5 py-2 text-xs font-bold text-[#4A28B8]">
+              You: &ldquo;{transcript}&rdquo;
+            </div>
+          )}
+
+          <div className="rounded-2xl bg-white border border-[#D7D4C5] p-3.5 text-xs sm:text-sm font-medium text-[#1A1A1A] leading-relaxed">
+            {thinking ? (
+              <span className="inline-flex items-center gap-2 text-[#6E46F4] font-bold">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Checking OpenRouteService &amp; verified hazards...
+              </span>
+            ) : (
+              reply
+            )}
+          </div>
+
+          {hazardsAhead.length > 0 && (
+            <div className="rounded-2xl bg-[#F8E3E0] border border-[#D05B50]/40 p-3 space-y-1">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-[#872E26] flex items-center gap-1">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                Verified Hazards ({hazardsAhead.length})
+              </p>
+              {hazardsAhead.slice(0, 3).map((h, i) => (
+                <p key={h.report_id || i} className="text-xs font-semibold text-[#1A1A1A]">
+                  • {h.label}
+                  {h.distance_from_user_meters != null
+                    ? ` — ${Math.round(h.distance_from_user_meters)} m`
+                    : h.distance_meters != null
+                    ? ` — ${Math.round(h.distance_meters)} m`
+                    : ''}
+                </p>
+              ))}
+            </div>
+          )}
+
+          {steps.length > 0 && (
+            <div className="rounded-2xl bg-white border border-[#D7D4C5] p-3 space-y-1 max-h-40 overflow-y-auto">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-[#6E46F4] flex items-center gap-1">
+                <Navigation className="w-3.5 h-3.5" />
+                Spoken Route Steps ({steps.length})
+              </p>
+              {steps.slice(0, 8).map((s, idx) => (
+                <div key={idx} className="text-xs text-[#1A1A1A] flex justify-between gap-2">
+                  <span className="truncate">{idx + 1}. {s.instruction}</span>
+                  <span className="text-[#66635A] font-semibold whitespace-nowrap">
+                    {Math.round(s.distance_meters)} m
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                nativePlugin
+                  ? handleLaunchNativeAssistant()
+                  : listening && !wakeMode
+                  ? stopListening()
+                  : startVoice(false)
+              }
+              className={`cw-pill-btn flex-1 py-2.5 text-xs ${
+                listening && !wakeMode
+                  ? 'bg-[#D05B50] text-white'
+                  : 'bg-[#1A1A1A] text-white hover:bg-[#6E46F4]'
+              }`}
+            >
+              {listening && !wakeMode ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4 text-[#F7D15C]" />}
+              {listening && !wakeMode ? 'Stop' : 'Speak'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                nativePlugin
+                  ? handleToggleNativeAndroidWake()
+                  : wakeMode
+                  ? stopListening()
+                  : startVoice(true)
+              }
+              className={`cw-pill-btn flex-1 py-2.5 text-xs ${
+                (nativePlugin ? nativeWakeActive : wakeMode)
+                  ? 'bg-[#C7DE74] text-[#1A1A1A]'
+                  : 'bg-white border border-[#D7D4C5] text-[#1A1A1A]'
+              }`}
+            >
+              {(nativePlugin ? nativeWakeActive : wakeMode) ? 'Wake: ON' : 'Wake Mode'}
+            </button>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!textInput.trim()) return;
+              sendCommand(textInput);
+              setTextInput('');
+            }}
+            className="flex gap-1.5"
+          >
+            <input
+              type="text"
+              value={textInput}
+              onChange={(e) => setTextInput(e.target.value)}
+              placeholder='Type: "take me to Wardha Road" or "hazards ahead"'
+              className="cw-input text-xs py-2 bg-white flex-1"
+            />
+            <button
+              type="submit"
+              disabled={thinking || !textInput.trim()}
+              className="w-9 h-9 rounded-full bg-[#1A1A1A] text-white flex items-center justify-center shrink-0 disabled:opacity-40"
+              aria-label="Send command"
+            >
+              <Send className="w-3.5 h-3.5" />
+            </button>
+          </form>
+        </div>
+      </section>
+    );
   }
 
   return (

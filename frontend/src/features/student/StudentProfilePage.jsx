@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle2, KeyRound, Loader2, LogOut, MailCheck, Shield } from 'lucide-react';
 import { TravelCategoryBar } from '../../components/TravelCategoryBar';
+import { CampaVoiceAssistant } from '../../components/CampaVoiceAssistant';
 import { useAuth } from '../../contexts/AuthContext';
 
 export function StudentProfilePage() {
@@ -134,6 +135,8 @@ export function StudentProfilePage() {
         </div>
         <TravelCategoryBar value={category} onChange={handleCategoryChange} />
       </section>
+
+      <CampaVoiceAssistant embedded />
 
       <section className="cw-card p-5 sm:p-6 space-y-3">
         <h3 className="text-lg font-black text-bordeaux flex items-center gap-2">

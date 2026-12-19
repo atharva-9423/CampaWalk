@@ -217,9 +217,8 @@ export function StudentLayout() {
         onMarkAllRead={handleMarkAllRead}
       />
 
-      <div className={isMobile360 ? 'hidden lg:block' : ''}>
-        <CampaVoiceAssistant />
-      </div>
+      {/* Silent background token sync for Android Hey Campa Default Assistant (UI lives in Profile) */}
+      <CampaVoiceAssistant syncOnly />
     </div>
   );
 }
