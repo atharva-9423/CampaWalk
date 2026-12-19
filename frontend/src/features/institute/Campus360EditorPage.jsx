@@ -22,7 +22,7 @@ import {
   Undo2,
   Upload,
 } from 'lucide-react';
-import { PhotoSphereViewer360 } from '../../components/PhotoSphereViewer360';
+import { PhotoSphereViewer360, preloadPhotoSphere } from '../../components/PhotoSphereViewer360';
 import { SheetModal } from '../../components/SheetModal';
 import { EmptyState, LoadingState } from '../../components/StateViews';
 import { api } from '../../services/api';
@@ -124,6 +124,28 @@ export function Campus360EditorPage() {
     () => panoramas.filter((p) => p.panoId !== activePano?.panoId),
     [panoramas, activePano]
   );
+
+  // Preload connected spheres first, then remaining spheres for instant editor jumps
+  useEffect(() => {
+    if (!activePano || panoramas.length === 0) return undefined;
+    const connectedIds = new Set([
+      ...(activePano.hotspots || []).map((h) => h.targetPanoId).filter(Boolean),
+      ...(activePano.neighbors || []).map((n) => n.panoId).filter(Boolean),
+    ]);
+    panoramas.forEach((p) => {
+      if (connectedIds.has(p.panoId) && p.imageUrl) {
+        preloadPhotoSphere(p.imageUrl);
+      }
+    });
+    const timer = window.setTimeout(() => {
+      panoramas.forEach((p) => {
+        if (p.panoId !== activePano.panoId && !connectedIds.has(p.panoId) && p.imageUrl) {
+          preloadPhotoSphere(p.imageUrl);
+        }
+      });
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [activePano, panoramas]);
 
   // Sync URL if user landed on `/institute/360/editor` without an ID
   useEffect(() => {
@@ -685,7 +707,6 @@ export function Campus360EditorPage() {
         <div className="absolute inset-0">
           <PhotoSphereViewer360
             ref={viewerRef}
-            key={activePano.panoId}
             src={activePano.imageUrl}
             title={draftMatchesActive ? title || activePano.title : activePano.title}
             headingOffsetDeg={draftMatchesActive ? headingDeg : Number(activePano.headingDeg) || 0}

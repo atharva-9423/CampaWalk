@@ -51,15 +51,21 @@ jobs:
           # Remove default Java MainActivity so our Kotlin MainActivity.kt does not conflict
           rm -f android/app/src/main/java/com/campawalk/app/MainActivity.java
           mkdir -p android/app/src/main/java/com/campawalk/app
-          cp ../android-native-overlay/MainActivity.kt android/app/src/main/java/com/campawalk/app/
-          cp ../android-native-overlay/CampaAssistantPlugin.kt android/app/src/main/java/com/campawalk/app/
-          cp ../android-native-overlay/CampaWakeService.kt android/app/src/main/java/com/campawalk/app/
-          cp ../android-native-overlay/CampaOverlayService.kt android/app/src/main/java/com/campawalk/app/
+          cp ../android-native-overlay/*.kt android/app/src/main/java/com/campawalk/app/
+          mkdir -p android/app/src/main/res/xml
+          cat > android/app/src/main/res/xml/voice_interaction_service.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:sessionService="com.campawalk.app.CampaVoiceInteractionSessionService"
+              android:recognitionService="com.campawalk.app.CampaRecognitionService"
+              android:supportsAssist="true"
+              android:supportsLaunchVoiceAssistFromKeyguard="true"
+              android:settingsActivity="com.campawalk.app.MainActivity" />
+          XML
           python3 - <<'PY'
           from pathlib import Path
-          import re
 
-          # 1. Inject Android 14+ permissions & foreground services into AndroidManifest.xml (avoid duplicates)
+          # 1. Inject Android 14+ permissions, Default Digital Assistant, & foreground services (avoid duplicates)
           manifest = Path("android/app/src/main/AndroidManifest.xml")
           text = manifest.read_text(encoding="utf-8")
           required_perms = [
@@ -68,6 +74,7 @@ jobs:
               "android.permission.SYSTEM_ALERT_WINDOW",
               "android.permission.FOREGROUND_SERVICE",
               "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+              "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
               "android.permission.POST_NOTIFICATIONS",
               "android.permission.ACCESS_FINE_LOCATION",
               "android.permission.ACCESS_COARSE_LOCATION",
@@ -80,11 +87,57 @@ jobs:
           if missing_perms:
               text = text.replace("<application", "\n".join(missing_perms) + "\n    <application", 1)
 
-          services = """
+          components = """
+                  <activity
+                      android:name="com.campawalk.app.CampaAssistantActivity"
+                      android:exported="true"
+                      android:launchMode="singleTop"
+                      android:excludeFromRecents="true"
+                      android:showWhenLocked="true"
+                      android:turnScreenOn="true"
+                      android:theme="@android:style/Theme.Translucent.NoTitleBar">
+                      <intent-filter>
+                          <action android:name="android.intent.action.ASSIST" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.VOICE_COMMAND" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name="com.campawalk.app.CampaVoiceInteractionService"
+                      android:label="CAMPA WALK Assistant"
+                      android:permission="android.permission.BIND_VOICE_INTERACTION"
+                      android:exported="true">
+                      <meta-data
+                          android:name="android.voice_interaction"
+                          android:resource="@xml/voice_interaction_service" />
+                      <intent-filter>
+                          <action android:name="android.service.voice.VoiceInteractionService" />
+                      </intent-filter>
+                  </service>
+
+                  <service
+                      android:name="com.campawalk.app.CampaVoiceInteractionSessionService"
+                      android:permission="android.permission.BIND_VOICE_INTERACTION"
+                      android:exported="true" />
+
+                  <service
+                      android:name="com.campawalk.app.CampaRecognitionService"
+                      android:label="CAMPA WALK Speech"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.speech.RecognitionService" />
+                      </intent-filter>
+                  </service>
+
                   <service
                       android:name="com.campawalk.app.CampaWakeService"
                       android:exported="false"
                       android:foregroundServiceType="microphone" />
+
                   <service
                       android:name="com.campawalk.app.CampaOverlayService"
                       android:exported="false"
@@ -94,8 +147,8 @@ jobs:
                           android:value="Floating voice safety assistant overlay over other apps" />
                   </service>
           """
-          if "CampaWakeService" not in text:
-              text = text.replace("</application>", services + "\n    </application>", 1)
+          if "CampaVoiceInteractionService" not in text:
+              text = text.replace("</application>", components + "\n    </application>", 1)
           manifest.write_text(text, encoding="utf-8")
           PY
           npx cap sync android

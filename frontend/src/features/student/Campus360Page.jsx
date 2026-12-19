@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, Camera, Compass, MapPin, Navigation2 } from 'lucide-react';
 import { LeafletMapView } from '../../components/LeafletMapView';
-import { PhotoSphereViewer360, requestGyroPermission } from '../../components/PhotoSphereViewer360';
+import { PhotoSphereViewer360, preloadPhotoSphere, requestGyroPermission } from '../../components/PhotoSphereViewer360';
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateViews';
 import { api } from '../../services/api';
 import { formatCoords } from '../../utils/formatters';
@@ -116,6 +116,28 @@ export function Campus360Page() {
 
   useLiveRefresh(() => loadData({ silent: true }), { intervalMs: 10000 });
 
+  // Preload connected neighbor spheres first, then remaining campus views for instant 0ms jumps
+  useEffect(() => {
+    if (!activePano || panoramas.length === 0) return undefined;
+    const connectedIds = new Set([
+      ...(activePano.hotspots || []).map((h) => h.targetPanoId).filter(Boolean),
+      ...(activePano.neighbors || []).map((n) => n.panoId).filter(Boolean),
+    ]);
+    panoramas.forEach((p) => {
+      if (connectedIds.has(p.panoId) && p.imageUrl) {
+        preloadPhotoSphere(p.imageUrl);
+      }
+    });
+    const timer = window.setTimeout(() => {
+      panoramas.forEach((p) => {
+        if (p.panoId !== activePano.panoId && !connectedIds.has(p.panoId) && p.imageUrl) {
+          preloadPhotoSphere(p.imageUrl);
+        }
+      });
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [activePano, panoramas]);
+
   // Mobile (< lg): Pure edge-to-edge full-screen 360° view with top place capsule + Gyro capsule
   if (!isDesktop) {
     if (loading || error || panoramas.length === 0 || !activePano) {
@@ -137,7 +159,6 @@ export function Campus360Page() {
     return (
       <div className="fixed inset-0 z-10 h-dvh w-full bg-[#1A1A1A] overflow-hidden">
         <PhotoSphereViewer360
-          key={activePano.panoId}
           src={activePano.imageUrl}
           title={activePano.title}
           headingOffsetDeg={activePano.headingDeg || 0}
@@ -301,7 +322,6 @@ export function Campus360Page() {
             )}
 
             <PhotoSphereViewer360
-              key={activePano.panoId}
               src={activePano.imageUrl}
               title={activePano.title}
               subtitle={activePano.description || formatCoords(activePano.latitude, activePano.longitude)}

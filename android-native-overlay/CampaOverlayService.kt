@@ -1,15 +1,24 @@
 package com.campawalk.app
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
+import android.speech.tts.TextToSpeech
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -17,33 +26,135 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
+import java.util.Locale
+import kotlin.math.abs
 
 /**
  * Floating draggable mini UI overlay drawn over other apps (SYSTEM_ALERT_WINDOW)
- * styled in CAMPA WALK's Cream Paper / Matte Charcoal / Mustard Gold aesthetic.
+ * with live hands-free GPS turn-by-turn and verified hazard voice alerts.
  */
-class CampaOverlayService : Service() {
+class CampaOverlayService : Service(), TextToSpeech.OnInitListener, LocationListener {
 
     private var windowManager: WindowManager? = null
     private var overlayView: View? = null
+    private var titleView: TextView? = null
     private var messageView: TextView? = null
+
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var locationManager: LocationManager? = null
+
+    private var activeSteps: List<RouteStep> = emptyList()
+    private var activeHazards: List<HazardItem> = emptyList()
+    private val spokenSteps = mutableSetOf<Int>()
+    private val spokenHazards = mutableSetOf<String>()
+    private var trackingGps = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        locationManager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        tts = TextToSpeech(this, this)
         createOverlayView()
+    }
+
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            tts?.language = Locale("en", "IN")
+            ttsReady = true
+        }
+    }
+
+    private fun speak(text: String) {
+        if (!ttsReady || text.isBlank()) return
+        tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "campa_nav_${System.currentTimeMillis()}")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundIfNeeded()
+
         val msg = intent?.getStringExtra("message")
+        val dest = intent?.getStringExtra("destination")
+        val stepsJson = intent?.getStringExtra("steps_json")
+        val hazardsJson = intent?.getStringExtra("hazards_json")
+
+        if (!dest.isNullOrBlank()) {
+            titleView?.text = "CAMPA · $dest"
+        } else {
+            titleView?.text = "HEY CAMPA"
+        }
         if (!msg.isNullOrBlank()) {
             messageView?.text = msg
         }
+
+        if (!stepsJson.isNullOrBlank() || !hazardsJson.isNullOrBlank()) {
+            activeSteps = CampaBackendClient.parseStepsJson(stepsJson)
+            activeHazards = CampaBackendClient.parseHazardsJson(hazardsJson)
+            spokenSteps.clear()
+            spokenHazards.clear()
+            startGpsGuidanceIfPermitted()
+        }
+
         return START_NOT_STICKY
     }
+
+    private fun startGpsGuidanceIfPermitted() {
+        if (trackingGps || (activeSteps.isEmpty() && activeHazards.isEmpty())) return
+        val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!fine) return
+        try {
+            locationManager?.requestLocationUpdates(
+                LocationManager.GPS_PROVIDER,
+                3000L,
+                8f,
+                this
+            )
+            trackingGps = true
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onLocationChanged(loc: Location) {
+        val uLat = loc.latitude
+        val uLng = loc.longitude
+
+        // Announce upcoming verified hazards within 120 m once each
+        activeHazards.forEach { h ->
+            if (h.reportId.isBlank() || spokenHazards.contains(h.reportId)) return@forEach
+            val out = FloatArray(1)
+            Location.distanceBetween(uLat, uLng, h.lat, h.lng, out)
+            val dist = out[0]
+            if (dist <= 120f) {
+                spokenHazards.add(h.reportId)
+                val warn = "Caution! Verified ${h.label} ${dist.toInt()} meters ahead."
+                messageView?.text = warn
+                speak(warn)
+            }
+        }
+
+        // Announce upcoming ORS turn instruction within 55 m once each
+        activeSteps.forEachIndexed { idx, step ->
+            if (spokenSteps.contains(idx) || step.lat == null || step.lng == null || step.instruction.isBlank()) {
+                return@forEachIndexed
+            }
+            val out = FloatArray(1)
+            Location.distanceBetween(uLat, uLng, step.lat, step.lng, out)
+            if (out[0] <= 55f) {
+                spokenSteps.add(idx)
+                val cue = "Now: ${step.instruction}"
+                messageView?.text = cue
+                speak(cue)
+            }
+        }
+    }
+
+    @Deprecated("Deprecated in Android API")
+    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+    override fun onProviderEnabled(provider: String) {}
+    override fun onProviderDisabled(provider: String) {}
 
     private fun startForegroundIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -52,16 +163,20 @@ class CampaOverlayService : Service() {
             mgr?.createNotificationChannel(
                 NotificationChannel(
                     channelId,
-                    "CAMPA WALK Overlay",
+                    "CAMPA WALK Guidance Overlay",
                     NotificationManager.IMPORTANCE_LOW
                 )
             )
             val note = Notification.Builder(this, channelId)
                 .setContentTitle("Campa Assistant Active")
-                .setContentText("Hands-free road safety guidance overlay")
+                .setContentText("Hands-free voice route & hazard guidance")
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .build()
-            startForeground(4102, note)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(4102, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(4102, note)
+            }
         }
     }
 
@@ -88,12 +203,13 @@ class CampaOverlayService : Service() {
             paint.isFakeBoldText = true
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        titleView = title
 
         val closeBtn = TextView(this).apply {
             text = "✕"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding(dp(10), 0, 0, 0)
+            setPadding(dp(12), 0, 0, 0)
             setOnClickListener { stopSelf() }
         }
 
@@ -120,7 +236,7 @@ class CampaOverlayService : Service() {
         }
 
         val params = WindowManager.LayoutParams(
-            dp(290),
+            dp(300),
             WindowManager.LayoutParams.WRAP_CONTENT,
             type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -128,14 +244,15 @@ class CampaOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(72)
+            y = dp(64)
         }
 
-        // Make pill draggable across the screen
+        // Draggable pill; quick tap opens CampaAssistantActivity to ask a follow-up question
         var initialX = 0
         var initialY = 0
         var touchX = 0f
         var touchY = 0f
+        var moved = false
         container.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
@@ -143,12 +260,26 @@ class CampaOverlayService : Service() {
                     initialY = params.y
                     touchX = event.rawX
                     touchY = event.rawY
+                    moved = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = initialX + (event.rawX - touchX).toInt()
-                    params.y = initialY + (event.rawY - touchY).toInt()
+                    val dx = event.rawX - touchX
+                    val dy = event.rawY - touchY
+                    if (abs(dx) > 10f || abs(dy) > 10f) moved = true
+                    params.x = initialX + dx.toInt()
+                    params.y = initialY + dy.toInt()
                     windowManager?.updateViewLayout(container, params)
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) {
+                        val ask = Intent(this, CampaAssistantActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            putExtra(CampaAssistantActivity.EXTRA_AUTO_LISTEN, true)
+                        }
+                        startActivity(ask)
+                    }
                     true
                 }
                 else -> false
@@ -167,6 +298,13 @@ class CampaOverlayService : Service() {
         ).toInt()
 
     override fun onDestroy() {
+        if (trackingGps) {
+            try {
+                locationManager?.removeUpdates(this)
+            } catch (_: Exception) {
+            }
+        }
+        tts?.shutdown()
         overlayView?.let { windowManager?.removeView(it) }
         overlayView = null
         super.onDestroy()

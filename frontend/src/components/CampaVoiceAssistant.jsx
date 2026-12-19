@@ -14,8 +14,32 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../services/api';
+import { auth } from '../services/firebase';
 import { haversineMeters } from '../utils/formatters';
 import { requestFastLocation } from '../utils/geolocation';
+
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+
+async function getFreshIdToken() {
+  try {
+    if (auth?.currentUser) {
+      return await auth.currentUser.getIdToken();
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+function hasWakePhrase(text) {
+  const lower = String(text || '').toLowerCase();
+  return [
+    'hey campa', 'ok campa', 'okay campa', 'hi campa',
+    'hey camper', 'ok camper', 'hi camper',
+    'hey kampa', 'ok kampa', 'hi kampa',
+    'hey compass', 'a campa', 'hey campus',
+  ].some((p) => lower.includes(p));
+}
 
 function speakText(text, muted) {
   if (muted || typeof window === 'undefined' || !('speechSynthesis' in window) || !text) return;
@@ -54,6 +78,7 @@ export function CampaVoiceAssistant() {
   const [homeLabelInput, setHomeLabelInput] = useState('');
   const [savingHome, setSavingHome] = useState(false);
   const [nativeWakeActive, setNativeWakeActive] = useState(false);
+  const [isDefaultAssistant, setIsDefaultAssistant] = useState(false);
   const [statusNote, setStatusNote] = useState('');
 
   const recRef = useRef(null);
@@ -64,13 +89,41 @@ export function CampaVoiceAssistant() {
     typeof window !== 'undefined' &&
     Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
 
+  // Sync Firebase ID token + Render backend URL to native Android SharedPreferences
+  // so holding Power/Home or saying "Hey Campa" works even when the app UI is closed.
+  const syncNativeAuth = useCallback(async () => {
+    if (!nativePlugin) return '';
+    const token = await getFreshIdToken();
+    try {
+      await nativePlugin.syncAuth({ apiBaseUrl: API_BASE, idToken: token });
+    } catch {
+      // ignore
+    }
+    try {
+      const def = await nativePlugin.isDefaultAssistant();
+      setIsDefaultAssistant(Boolean(def?.isDefault));
+    } catch {
+      // ignore
+    }
+    return token;
+  }, [nativePlugin]);
+
+  useEffect(() => {
+    if (!nativePlugin) return undefined;
+    syncNativeAuth();
+    // Refresh stored native token periodically (Firebase tokens expire every ~60 min)
+    const id = window.setInterval(syncNativeAuth, 35 * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [nativePlugin, syncNativeAuth]);
+
   useEffect(() => {
     if (!open) return;
+    syncNativeAuth();
     api
       .getHomeLocation()
       .then((res) => setHome(res?.home || null))
       .catch(() => {});
-  }, [open]);
+  }, [open, syncNativeAuth]);
 
   const sendCommand = useCallback(
     async (rawText) => {
@@ -180,8 +233,7 @@ export function CampaVoiceAssistant() {
         const spoken = last?.[0]?.transcript || '';
         if (!spoken) return;
         if (continuousWake) {
-          const lower = spoken.toLowerCase();
-          if (lower.includes('hey campa') || lower.includes('ok campa') || lower.includes('hi campa')) {
+          if (hasWakePhrase(spoken)) {
             setOpen(true);
             sendCommand(spoken);
           }
@@ -249,6 +301,29 @@ export function CampaVoiceAssistant() {
     );
   };
 
+  const handleSetDefaultAssistant = async () => {
+    if (!nativePlugin) return;
+    try {
+      await syncNativeAuth();
+      await nativePlugin.openDefaultAssistantSettings();
+      setStatusNote(
+        'Select "CAMPA WALK Assistant" under Digital assistant app. Then holding Power or Home opens Hey Campa!'
+      );
+    } catch (err) {
+      setStatusNote(err?.message || 'Could not open Default Assistant settings.');
+    }
+  };
+
+  const handleLaunchNativeAssistant = async () => {
+    if (!nativePlugin) return;
+    try {
+      const token = await syncNativeAuth();
+      await nativePlugin.launchAssistantNow({ apiBaseUrl: API_BASE, idToken: token });
+    } catch (err) {
+      setStatusNote(err?.message || 'Could not launch native Hey Campa assistant.');
+    }
+  };
+
   const handleToggleNativeAndroidWake = async () => {
     if (!nativePlugin) return;
     try {
@@ -257,15 +332,26 @@ export function CampaVoiceAssistant() {
         setNativeWakeActive(false);
         setStatusNote('Stopped background "Hey Campa" Android service.');
       } else {
-        const perm = await nativePlugin.checkOverlayPermission();
-        if (!perm?.granted) {
-          await nativePlugin.requestOverlayPermission();
-          setStatusNote('Enable "Display over other apps" for CAMPA WALK, then tap again.');
+        const token = await syncNativeAuth();
+        if (!token) {
+          setStatusNote('Sign in as a student first so Hey Campa can access your routes.');
           return;
         }
-        await nativePlugin.startWakeWord();
+        // Check & request runtime mic/location/notification permissions first (required Android 14+)
+        const status = await nativePlugin.checkPermissionsStatus();
+        if (!status?.microphone || !status?.location) {
+          await nativePlugin.requestAssistantPermissions();
+          setStatusNote('Allow Microphone, Location, and Notifications, then tap Enable again.');
+          return;
+        }
+        if (!status?.overlay) {
+          await nativePlugin.requestOverlayPermission();
+          setStatusNote('Enable "Display over other apps" for CAMPA WALK, then tap Enable again.');
+          return;
+        }
+        await nativePlugin.startWakeWord({ apiBaseUrl: API_BASE, idToken: token });
         setNativeWakeActive(true);
-        setStatusNote('Android background "Hey Campa" wake-word & floating overlay started.');
+        setStatusNote('Listening in background: say "Hey Campa, take me to Wardha Road".');
       }
     } catch (err) {
       setStatusNote(err?.message || 'Could not toggle native Android assistant.');
@@ -420,20 +506,61 @@ export function CampaVoiceAssistant() {
               />
             </div>
 
-            {/* Native Android APK Background Service Toggle */}
+            {/* Native Android APK Default Assistant + Background Wake Word Setup */}
             {nativePlugin && (
-              <button
-                type="button"
-                onClick={handleToggleNativeAndroidWake}
-                className={`cw-pill-btn w-full py-2 text-xs ${
-                  nativeWakeActive ? 'bg-[#D05B50] text-white' : 'bg-[#6E46F4] text-white'
-                }`}
-              >
-                <Smartphone className="w-3.5 h-3.5" />
-                {nativeWakeActive
-                  ? 'Stop Background "Hey Campa" Overlay'
-                  : 'Enable Background "Hey Campa" Overlay'}
-              </button>
+              <div className="rounded-2xl bg-white border border-[#D7D4C5] p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[#6E46F4] flex items-center gap-1">
+                    <Smartphone className="w-3.5 h-3.5" />
+                    Android Voice Assistant
+                  </p>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      isDefaultAssistant
+                        ? 'bg-[#C7DE74] text-[#1A1A1A]'
+                        : 'bg-[#F2F1E8] text-[#5D5B54]'
+                    }`}
+                  >
+                    {isDefaultAssistant ? 'Default: ON' : 'Not Default'}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleSetDefaultAssistant}
+                  className="cw-pill-btn w-full py-2 text-xs bg-[#1A1A1A] text-[#F7D15C]"
+                >
+                  {isDefaultAssistant
+                    ? 'Default Assistant Settings (Power/Home)'
+                    : 'Set CAMPA as Default Assistant'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleNativeAndroidWake}
+                  className={`cw-pill-btn w-full py-2 text-xs ${
+                    nativeWakeActive ? 'bg-[#D05B50] text-white' : 'bg-[#6E46F4] text-white'
+                  }`}
+                >
+                  <Mic className="w-3.5 h-3.5" />
+                  {nativeWakeActive
+                    ? 'Stop "Hey Campa" Wake Word'
+                    : 'Enable "Hey Campa" Wake Word'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleLaunchNativeAssistant}
+                  className="cw-pill-btn w-full py-1.5 text-[11px] bg-[#F2F1E8] border border-[#D7D4C5] text-[#1A1A1A]"
+                >
+                  Test Floating Voice Overlay
+                </button>
+
+                <p className="text-[10px] text-[#5D5B54] leading-snug">
+                  Hold Power / Home button after setting CAMPA as default assistant, or keep Wake Word
+                  on to say &ldquo;Hey Campa, take me to Wardha Road&rdquo;.
+                </p>
+              </div>
             )}
 
             {statusNote && (
@@ -444,7 +571,13 @@ export function CampaVoiceAssistant() {
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => (listening && !wakeMode ? stopListening() : startVoice(false))}
+                onClick={() =>
+                  nativePlugin
+                    ? handleLaunchNativeAssistant()
+                    : listening && !wakeMode
+                    ? stopListening()
+                    : startVoice(false)
+                }
                 className={`cw-pill-btn flex-1 py-2.5 text-xs ${
                   listening && !wakeMode
                     ? 'bg-[#D05B50] text-white'
@@ -457,14 +590,20 @@ export function CampaVoiceAssistant() {
 
               <button
                 type="button"
-                onClick={() => (wakeMode ? stopListening() : startVoice(true))}
+                onClick={() =>
+                  nativePlugin
+                    ? handleToggleNativeAndroidWake()
+                    : wakeMode
+                    ? stopListening()
+                    : startVoice(true)
+                }
                 className={`cw-pill-btn flex-1 py-2.5 text-xs ${
-                  wakeMode
+                  (nativePlugin ? nativeWakeActive : wakeMode)
                     ? 'bg-[#C7DE74] text-[#1A1A1A]'
                     : 'bg-white border border-[#D7D4C5] text-[#1A1A1A]'
                 }`}
               >
-                {wakeMode ? 'Wake: ON' : 'Wake Mode'}
+                {(nativePlugin ? nativeWakeActive : wakeMode) ? 'Wake: ON' : 'Wake Mode'}
               </button>
             </div>
 

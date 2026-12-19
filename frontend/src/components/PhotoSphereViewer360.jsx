@@ -17,6 +17,101 @@ import {
 import { auth } from '../services/firebase';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+const MIN_FOV = 30;
+const MAX_FOV = 100;
+const DEFAULT_FOV = 75;
+const MAX_IMAGE_CACHE = 24;
+
+// Shared decoded-image cache across sphere switches so jumps are direct and instant
+const _imageCache = new Map(); // src -> { img?, blobUrl?, ownsBlob?, width?, height?, promise? }
+
+function evictImageCacheIfNeeded() {
+  while (_imageCache.size > MAX_IMAGE_CACHE) {
+    const oldestKey = _imageCache.keys().next().value;
+    const entry = _imageCache.get(oldestKey);
+    if (entry?.ownsBlob && entry.blobUrl) {
+      URL.revokeObjectURL(entry.blobUrl);
+    }
+    _imageCache.delete(oldestKey);
+  }
+}
+
+async function fetchAndDecodeSphere(src) {
+  if (!src) throw new Error('Missing panorama source.');
+
+  const existing = _imageCache.get(src);
+  if (existing?.img) {
+    // Refresh LRU order
+    _imageCache.delete(src);
+    _imageCache.set(src, existing);
+    return existing;
+  }
+  if (existing?.promise) {
+    return existing.promise;
+  }
+
+  const entry = {};
+  entry.promise = (async () => {
+    let imageUrl = src;
+    let ownsBlob = false;
+
+    if (src.startsWith('/api/')) {
+      const headers = {};
+      if (auth?.currentUser) {
+        const token = await auth.currentUser.getIdToken();
+        headers.Authorization = `Bearer ${token}`;
+      }
+      const resp = await fetch(`${API_BASE}${src}`, { headers });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      imageUrl = URL.createObjectURL(blob);
+      ownsBlob = true;
+    }
+
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    await new Promise((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('Could not decode 360° photo sphere image.'));
+      img.src = imageUrl;
+    });
+
+    if (typeof img.decode === 'function') {
+      try {
+        await img.decode();
+      } catch {
+        // Fallback: image is already loaded and usable by WebGL
+      }
+    }
+
+    entry.img = img;
+    entry.blobUrl = ownsBlob ? imageUrl : '';
+    entry.ownsBlob = ownsBlob;
+    entry.width = img.naturalWidth || img.width || 0;
+    entry.height = img.naturalHeight || img.height || 0;
+    delete entry.promise;
+    return entry;
+  })();
+
+  entry.promise.catch(() => {
+    _imageCache.delete(src);
+  });
+
+  _imageCache.set(src, entry);
+  evictImageCacheIfNeeded();
+  return entry;
+}
+
+/**
+ * Prefetch and decode a photo sphere image in the background so switching to it is instant.
+ */
+export function preloadPhotoSphere(src) {
+  if (!src) return;
+  if (_imageCache.get(src)?.img || _imageCache.get(src)?.promise) return;
+  fetchAndDecodeSphere(src).catch(() => {
+    // Silent background prefetch
+  });
+}
 
 function degToCompass(deg) {
   const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
@@ -30,6 +125,10 @@ function normYaw(deg) {
 
 function clampPitch(deg) {
   return Math.max(-85, Math.min(85, Number(deg) || 0));
+}
+
+function clampFov(fov) {
+  return Math.max(MIN_FOV, Math.min(MAX_FOV, Number(fov) || DEFAULT_FOV));
 }
 
 function round1(val) {
@@ -98,16 +197,10 @@ function deviceOrientationToYawPitch(alphaDeg, betaDeg, gammaDeg, screenAngleDeg
 /**
  * Interactive Three.js 360° Equirectangular Photo Sphere Viewer & Editor Canvas.
  *
- * - Uses an exact spherical coordinate convention shared between Editor and Student View:
- *     phi   = degToRad(90 - pitch)   (pitch in [-85, +85], 0 = horizon)
- *     theta = degToRad(yaw)          (yaw in [0, 360))
- * - Supports:
- *   1. Exact starting camera direction (`initialYaw`, `initialPitch`)
- *   2. Exact placed path marks (`hotspots`: [{ hotspotId, targetPanoId, label, yaw, pitch, distanceMeters? }])
- *   3. Fallback bearing-based neighbor markers when no manual `hotspots` exist
- *   4. Studio Editor click-to-place mode (`editorMode`, `placeMode`, `onSphereClick`)
- *   5. Optional gyroscope tracking (`gyroEnabled`, `onGyroStatus`)
- *   6. Imperative ref methods: `getCameraView()`, `lookAt(yaw, pitch, fov?)`
+ * - Keeps ONE persistent WebGL renderer & sphere mesh alive across sphere switches
+ * - Preloads/caches decoded textures for direct, instant sphere-to-sphere jumps with NO loading flash
+ * - Supports mouse wheel zoom AND smooth two-finger pinch-to-zoom on mobile
+ * - Supports real DeviceOrientationEvent gyroscope tracking
  */
 export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
   {
@@ -140,6 +233,7 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
 ) {
   const wrapperRef = useRef(null);
   const canvasHostRef = useRef(null);
+  const engineRef = useRef(null);
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -152,13 +246,16 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
   const stateRef = useRef({
     lon: normYaw(initialYaw),
     lat: clampPitch(initialPitch),
-    fov: 75,
+    fov: DEFAULT_FOV,
     isDragging: false,
+    isPinching: false,
     movedDistance: 0,
     pointerX: 0,
     pointerY: 0,
     startLon: 0,
     startLat: 0,
+    pinchStartDist: 0,
+    pinchStartFov: DEFAULT_FOV,
     autoRotate: false,
     headingOffsetDeg: 0,
     customHotspots: [],
@@ -265,7 +362,7 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
         getScreenOrientationDeg()
       );
 
-      if (st.isDragging) {
+      if (st.isDragging || st.isPinching) {
         st.gyroNeedsRebase = true;
         return;
       }
@@ -284,7 +381,6 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
         return;
       }
 
-      // Unwrap yaw continuously across the 0°/360° boundary
       const stepYaw = shortestAngleDelta(yaw, st.gyroLastSensorYaw);
       st.gyroLastSensorYaw = yaw;
       st.gyroAccumYawDelta += stepYaw;
@@ -314,13 +410,12 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
     lookAt: (yaw, pitch, fov) => {
       const currentLon = stateRef.current.lon;
       const targetNorm = normYaw(yaw);
-      // Shortest angular path around 360° circle
-      const delta = ((targetNorm - normYaw(currentLon) + 540) % 360) - 180;
+      const delta = shortestAngleDelta(targetNorm, normYaw(currentLon));
       const targetLon = currentLon + delta;
       const targetLat = clampPitch(pitch);
       const targetFov =
         typeof fov === 'number' && Number.isFinite(fov)
-          ? Math.max(35, Math.min(95, fov))
+          ? clampFov(fov)
           : stateRef.current.fov;
 
       gsap.killTweensOf(stateRef.current);
@@ -343,138 +438,109 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Re-orient camera when switching to a new sphere image
+  // 1) Persistent WebGL Renderer + Multi-Touch Pinch-to-Zoom & Pan
   useEffect(() => {
     const host = canvasHostRef.current;
-    if (!host || !src) return undefined;
+    if (!host) return undefined;
 
     let disposed = false;
-    let createdBlobUrl = '';
-    let texture = null;
     let animId = 0;
-
-    setLoading(true);
-    setLoadError('');
-    setProjectedMarks([]);
-
-    const startYaw = normYaw(initialYaw);
-    const startPitch = clampPitch(initialPitch);
-    stateRef.current.lon = startYaw;
-    stateRef.current.lat = startPitch;
-    stateRef.current.fov = 75;
-    stateRef.current.gyroTargetLon = startYaw;
-    stateRef.current.gyroTargetLat = startPitch;
-    stateRef.current.gyroNeedsRebase = true;
-    gsap.killTweensOf(stateRef.current);
-    setLiveYawPitch({ yaw: round1(startYaw), pitch: round1(startPitch) });
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(
-      75,
+      DEFAULT_FOV,
       Math.max(1, host.clientWidth) / Math.max(1, host.clientHeight),
       0.1,
       1100
     );
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 3));
-    renderer.setSize(host.clientWidth, host.clientHeight);
+    renderer.setSize(Math.max(1, host.clientWidth), Math.max(1, host.clientHeight));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     host.innerHTML = '';
     host.appendChild(renderer.domElement);
 
     const geometry = new THREE.SphereGeometry(500, 96, 64);
-    geometry.scale(-1, 1, 1); // Render inside the sphere
-    const material = new THREE.MeshBasicMaterial({ color: 0x291218 });
+    geometry.scale(-1, 1, 1);
+    const material = new THREE.MeshBasicMaterial({ color: 0x1a1a1a });
     const sphere = new THREE.Mesh(geometry, material);
     scene.add(sphere);
 
-    // Orient camera synchronously to the exact saved facing direction on frame 0
-    const initPhi = THREE.MathUtils.degToRad(90 - startPitch);
-    const initTheta = THREE.MathUtils.degToRad(startYaw);
-    camera.lookAt(
-      500 * Math.sin(initPhi) * Math.cos(initTheta),
-      500 * Math.cos(initPhi),
-      500 * Math.sin(initPhi) * Math.sin(initTheta)
-    );
-
-    const loadTexture = async () => {
-      try {
-        let imageUrl = src;
-        if (src.startsWith('/api/')) {
-          const headers = {};
-          if (auth?.currentUser) {
-            const token = await auth.currentUser.getIdToken();
-            headers.Authorization = `Bearer ${token}`;
-          }
-          const resp = await fetch(`${API_BASE}${src}`, { headers });
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const blob = await resp.blob();
-          createdBlobUrl = URL.createObjectURL(blob);
-          imageUrl = createdBlobUrl;
-        }
-
-        if (disposed) return;
-
-        const loader = new THREE.TextureLoader();
-        loader.load(
-          imageUrl,
-          (loadedTex) => {
-            if (disposed) {
-              loadedTex.dispose();
-              return;
-            }
-            loadedTex.colorSpace = THREE.SRGBColorSpace;
-            loadedTex.magFilter = THREE.LinearFilter;
-            loadedTex.minFilter = THREE.LinearMipmapLinearFilter;
-            loadedTex.generateMipmaps = true;
-            loadedTex.anisotropy = Math.max(1, renderer.capabilities.getMaxAnisotropy() || 1);
-            loadedTex.needsUpdate = true;
-            texture = loadedTex;
-            material.map = loadedTex;
-            material.color.setHex(0xffffff);
-            material.needsUpdate = true;
-            if (callbacksRef.current.onTextureInfo) {
-              const img = loadedTex.image || {};
-              callbacksRef.current.onTextureInfo({
-                width: img.naturalWidth || img.width || 0,
-                height: img.naturalHeight || img.height || 0,
-                maxTextureSize: renderer.capabilities.maxTextureSize || 0,
-              });
-            }
-            setLoading(false);
-          },
-          undefined,
-          () => {
-            if (!disposed) {
-              setLoadError('Could not decode this 360° photo sphere image.');
-              setLoading(false);
-            }
-          }
+    const engine = {
+      scene,
+      camera,
+      renderer,
+      geometry,
+      material,
+      gpuTextures: new Map(), // src -> THREE.Texture
+      hasTexture: false,
+      loadSeq: 0,
+      applyCameraImmediate: (yaw, pitch, fov = DEFAULT_FOV) => {
+        const startYaw = normYaw(yaw);
+        const startPitch = clampPitch(pitch);
+        const nextFov = clampFov(fov);
+        gsap.killTweensOf(stateRef.current);
+        stateRef.current.lon = startYaw;
+        stateRef.current.lat = startPitch;
+        stateRef.current.fov = nextFov;
+        stateRef.current.gyroTargetLon = startYaw;
+        stateRef.current.gyroTargetLat = startPitch;
+        stateRef.current.gyroNeedsRebase = true;
+        camera.fov = nextFov;
+        camera.updateProjectionMatrix();
+        const initPhi = THREE.MathUtils.degToRad(90 - startPitch);
+        const initTheta = THREE.MathUtils.degToRad(startYaw);
+        camera.lookAt(
+          500 * Math.sin(initPhi) * Math.cos(initTheta),
+          500 * Math.cos(initPhi),
+          500 * Math.sin(initPhi) * Math.sin(initTheta)
         );
-      } catch {
-        if (!disposed) {
-          setLoadError('Failed to load 360° photo sphere from server.');
-          setLoading(false);
+        setLiveYawPitch({ yaw: round1(startYaw), pitch: round1(startPitch) });
+      },
+      buildGpuTexture: (srcKey, entry) => {
+        const cached = engine.gpuTextures.get(srcKey);
+        if (cached) return cached;
+        const tex = new THREE.Texture(entry.img);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.magFilter = THREE.LinearFilter;
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.generateMipmaps = true;
+        tex.anisotropy = Math.max(1, renderer.capabilities.getMaxAnisotropy() || 1);
+        tex.needsUpdate = true;
+        // Keep bounded GPU cache to stay mobile-RAM friendly
+        if (engine.gpuTextures.size >= MAX_IMAGE_CACHE) {
+          const oldestKey = engine.gpuTextures.keys().next().value;
+          const oldTex = engine.gpuTextures.get(oldestKey);
+          if (oldTex && oldTex !== material.map) {
+            oldTex.dispose();
+            engine.gpuTextures.delete(oldestKey);
+          }
         }
-      }
+        engine.gpuTextures.set(srcKey, tex);
+        return tex;
+      },
     };
-
-    loadTexture();
+    engineRef.current = engine;
+    engine.applyCameraImmediate(stateRef.current.lon, stateRef.current.lat, stateRef.current.fov);
 
     const dom = renderer.domElement;
     dom.style.touchAction = 'none';
     const raycaster = new THREE.Raycaster();
     const ndc = new THREE.Vector2();
 
+    // Multi-touch pointer tracking (1 finger = pan, 2 fingers = pinch zoom)
+    const activePointers = new Map();
+    const getPinchDistance = () => {
+      const pts = Array.from(activePointers.values());
+      if (pts.length < 2) return 0;
+      return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    };
+
     const onPointerDown = (e) => {
-      if (e.button !== undefined && e.button !== 0) return;
+      if (e.pointerType === 'mouse' && e.button !== undefined && e.button !== 0) return;
       gsap.killTweensOf(stateRef.current);
-      stateRef.current.isDragging = true;
-      stateRef.current.movedDistance = 0;
-      stateRef.current.pointerX = e.clientX;
-      stateRef.current.pointerY = e.clientY;
-      stateRef.current.startLon = stateRef.current.lon;
-      stateRef.current.startLat = stateRef.current.lat;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
       if (dom.setPointerCapture) {
         try {
           dom.setPointerCapture(e.pointerId);
@@ -482,10 +548,40 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
           // ignore
         }
       }
+
+      if (activePointers.size === 1) {
+        stateRef.current.isPinching = false;
+        stateRef.current.isDragging = true;
+        stateRef.current.movedDistance = 0;
+        stateRef.current.pointerX = e.clientX;
+        stateRef.current.pointerY = e.clientY;
+        stateRef.current.startLon = stateRef.current.lon;
+        stateRef.current.startLat = stateRef.current.lat;
+      } else if (activePointers.size >= 2) {
+        stateRef.current.isDragging = false;
+        stateRef.current.isPinching = true;
+        stateRef.current.movedDistance = 999; // Never trigger editor click after pinch
+        stateRef.current.pinchStartDist = getPinchDistance();
+        stateRef.current.pinchStartFov = stateRef.current.fov;
+      }
     };
 
     const onPointerMove = (e) => {
-      if (!stateRef.current.isDragging) return;
+      if (!activePointers.has(e.pointerId)) return;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (stateRef.current.isPinching && activePointers.size >= 2) {
+        const dist = getPinchDistance();
+        if (stateRef.current.pinchStartDist > 8 && dist > 8) {
+          const ratio = stateRef.current.pinchStartDist / dist;
+          stateRef.current.fov = clampFov(stateRef.current.pinchStartFov * ratio);
+          camera.fov = stateRef.current.fov;
+          camera.updateProjectionMatrix();
+        }
+        return;
+      }
+
+      if (!stateRef.current.isDragging || activePointers.size !== 1) return;
       const dx = e.clientX - stateRef.current.pointerX;
       const dy = e.clientY - stateRef.current.pointerY;
       stateRef.current.movedDistance = Math.max(
@@ -499,10 +595,11 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
       );
     };
 
-    const onPointerUp = (e) => {
-      if (!stateRef.current.isDragging) return;
+    const finishPointer = (e, allowClick) => {
+      if (!activePointers.has(e.pointerId)) return;
+      const wasPinching = stateRef.current.isPinching;
       const moved = stateRef.current.movedDistance;
-      stateRef.current.isDragging = false;
+      activePointers.delete(e.pointerId);
 
       if (dom.releasePointerCapture && e.pointerId !== undefined) {
         try {
@@ -512,42 +609,65 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
         }
       }
 
-      // Crisp click (not a pan drag) in Studio Editor placeMode -> exact spherical (yaw, pitch)
-      // 10px tolerance accounts for slight high-DPI trackpad/mouse twitch on click
-      if (
-        moved <= 10 &&
-        stateRef.current.placeMode &&
-        callbacksRef.current.onSphereClick
-      ) {
-        const rect = dom.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-          ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-          raycaster.setFromCamera(ndc, camera);
-          const dir = raycaster.ray.direction.clone().normalize();
-          const pitch = round1(clampPitch(THREE.MathUtils.radToDeg(Math.asin(Math.max(-1, Math.min(1, dir.y))))));
-          const yaw = round1(normYaw(THREE.MathUtils.radToDeg(Math.atan2(dir.z, dir.x))));
-          callbacksRef.current.onSphereClick({ yaw, pitch });
+      if (activePointers.size === 1) {
+        // Transition smoothly from pinch back to 1-finger pan without jumping
+        const remaining = Array.from(activePointers.values())[0];
+        stateRef.current.isPinching = false;
+        stateRef.current.isDragging = true;
+        stateRef.current.movedDistance = 999;
+        stateRef.current.pointerX = remaining.x;
+        stateRef.current.pointerY = remaining.y;
+        stateRef.current.startLon = stateRef.current.lon;
+        stateRef.current.startLat = stateRef.current.lat;
+        return;
+      }
+
+      if (activePointers.size === 0) {
+        stateRef.current.isDragging = false;
+        stateRef.current.isPinching = false;
+        stateRef.current.gyroNeedsRebase = true;
+
+        if (
+          allowClick &&
+          !wasPinching &&
+          moved <= 10 &&
+          stateRef.current.placeMode &&
+          callbacksRef.current.onSphereClick
+        ) {
+          const rect = dom.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+            ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+            raycaster.setFromCamera(ndc, camera);
+            const dir = raycaster.ray.direction.clone().normalize();
+            const pitch = round1(clampPitch(THREE.MathUtils.radToDeg(Math.asin(Math.max(-1, Math.min(1, dir.y))))));
+            const yaw = round1(normYaw(THREE.MathUtils.radToDeg(Math.atan2(dir.z, dir.x))));
+            callbacksRef.current.onSphereClick({ yaw, pitch });
+          }
         }
       }
     };
 
-    const onPointerCancel = () => {
-      stateRef.current.isDragging = false;
-    };
+    const onPointerUp = (e) => finishPointer(e, true);
+    const onPointerCancel = (e) => finishPointer(e, false);
 
     const onWheel = (e) => {
       e.preventDefault();
-      stateRef.current.fov = Math.max(35, Math.min(95, stateRef.current.fov + e.deltaY * 0.04));
+      stateRef.current.fov = clampFov(stateRef.current.fov + e.deltaY * 0.04);
       camera.fov = stateRef.current.fov;
       camera.updateProjectionMatrix();
     };
+
+    // Prevent browser page-zoom / gesture interception on iOS Safari while pinching the 360° canvas
+    const preventSafariGesture = (e) => e.preventDefault();
 
     dom.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerCancel);
     dom.addEventListener('wheel', onWheel, { passive: false });
+    dom.addEventListener('gesturestart', preventSafariGesture, { passive: false });
+    dom.addEventListener('gesturechange', preventSafariGesture, { passive: false });
 
     const resizeObserver = new ResizeObserver(() => {
       if (disposed || !host) return;
@@ -568,14 +688,22 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
       if (disposed) return;
       animId = requestAnimationFrame(animate);
 
-      if (stateRef.current.gyroEnabled && stateRef.current.gyroActive && !stateRef.current.isDragging) {
-        // Low-pass damping toward real gyroscope target for silky 60fps rotation
+      if (
+        stateRef.current.gyroEnabled &&
+        stateRef.current.gyroActive &&
+        !stateRef.current.isDragging &&
+        !stateRef.current.isPinching
+      ) {
         const damp = 0.2;
         stateRef.current.lon += (stateRef.current.gyroTargetLon - stateRef.current.lon) * damp;
         stateRef.current.lat = clampPitch(
           stateRef.current.lat + (stateRef.current.gyroTargetLat - stateRef.current.lat) * damp
         );
-      } else if (stateRef.current.autoRotate && !stateRef.current.isDragging) {
+      } else if (
+        stateRef.current.autoRotate &&
+        !stateRef.current.isDragging &&
+        !stateRef.current.isPinching
+      ) {
         stateRef.current.lon += 0.08;
       }
 
@@ -594,7 +722,6 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
 
       renderer.render(scene, camera);
 
-      // Update compass & projected marks at ~25 fps
       if (ts - lastUiUpdate > 40) {
         lastUiUpdate = ts;
         const currYaw = round1(normYaw(stateRef.current.lon));
@@ -646,7 +773,6 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
             });
           });
         } else {
-          // Legacy fallback: auto-project GPS bearings when no manual marks were placed
           const list = stateRef.current.neighbors || [];
           list.forEach((n, idx) => {
             const bearing =
@@ -692,22 +818,90 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancel);
       dom.removeEventListener('wheel', onWheel);
-      if (texture) texture.dispose();
+      dom.removeEventListener('gesturestart', preventSafariGesture);
+      dom.removeEventListener('gesturechange', preventSafariGesture);
+      engine.gpuTextures.forEach((tex) => tex.dispose());
+      engine.gpuTextures.clear();
       geometry.dispose();
       material.dispose();
       renderer.dispose();
-      if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl);
+      engineRef.current = null;
     };
+  }, []);
+
+  // 2) Instant Texture Swap on `src` change — NEVER flashes loading screen after first view
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine || !src) return;
+
+    const seq = ++engine.loadSeq;
+    const startYaw = normYaw(initialYaw);
+    const startPitch = clampPitch(initialPitch);
+
+    const applyTexture = (tex, imgInfo) => {
+      engine.material.map = tex;
+      engine.material.color.setHex(0xffffff);
+      engine.material.needsUpdate = true;
+      engine.hasTexture = true;
+      engine.applyCameraImmediate(startYaw, startPitch, DEFAULT_FOV);
+      if (callbacksRef.current.onTextureInfo && imgInfo) {
+        callbacksRef.current.onTextureInfo({
+          width: imgInfo.width || 0,
+          height: imgInfo.height || 0,
+          maxTextureSize: engine.renderer.capabilities.maxTextureSize || 0,
+        });
+      }
+      setLoadError('');
+      setLoading(false);
+    };
+
+    // Fast path 1: Already uploaded on GPU -> 0 ms instant cut
+    const gpuTex = engine.gpuTextures.get(src);
+    if (gpuTex) {
+      const cachedImg = _imageCache.get(src);
+      applyTexture(gpuTex, cachedImg);
+      return;
+    }
+
+    // Fast path 2: Already fetched & decoded in shared cache -> synchronous upload, zero spinner
+    const imgEntry = _imageCache.get(src);
+    if (imgEntry?.img) {
+      const tex = engine.buildGpuTexture(src, imgEntry);
+      applyTexture(tex, imgEntry);
+      return;
+    }
+
+    // Slow path (uncached sphere): show loader ONLY on the very first load ever.
+    // When switching from another sphere, keep the current sphere visible cleanly until swapped!
+    if (!engine.hasTexture) {
+      setLoading(true);
+      setLoadError('');
+    }
+
+    fetchAndDecodeSphere(src)
+      .then((entry) => {
+        if (!engineRef.current || seq !== engineRef.current.loadSeq) return;
+        const tex = engine.buildGpuTexture(src, entry);
+        applyTexture(tex, entry);
+      })
+      .catch((err) => {
+        if (!engineRef.current || seq !== engineRef.current.loadSeq) return;
+        if (!engine.hasTexture) {
+          setLoadError(err?.message || 'Failed to load 360° photo sphere from server.');
+          setLoading(false);
+        }
+      });
   }, [src]);
 
   const handleZoom = (delta) => {
-    stateRef.current.fov = Math.max(35, Math.min(95, stateRef.current.fov + delta));
+    stateRef.current.fov = clampFov(stateRef.current.fov + delta);
   };
 
   const handleReset = () => {
     stateRef.current.lon = normYaw(initialYaw);
     stateRef.current.lat = clampPitch(initialPitch);
-    stateRef.current.fov = 75;
+    stateRef.current.fov = DEFAULT_FOV;
+    stateRef.current.gyroNeedsRebase = true;
   };
 
   const handleToggleFullscreen = async () => {
@@ -736,7 +930,7 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
             }`
       }`}
     >
-      <div ref={canvasHostRef} className={`w-full h-full ${cursorClass}`} />
+      <div ref={canvasHostRef} className={`w-full h-full touch-none ${cursorClass}`} />
 
       {/* Center aim reticle when placing marks in Studio Editor */}
       {placeMode && !loading && !loadError && (
@@ -839,7 +1033,6 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
                   : `Move to ${mark.label}`
               }
             >
-              {/* Crisp Flat Street-View Directional Arrow (no glow, no bouncy scale) */}
               <span
                 className={`w-12 h-12 rounded-full border-2 flex items-center justify-center transition-colors duration-150 ${
                   isSelected
@@ -854,7 +1047,6 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
                 <ChevronUp className="w-7 h-7 stroke-[3] -mt-0.5" />
               </span>
 
-              {/* Compact Place Name Subtitle */}
               <span
                 className={`max-w-[160px] truncate rounded-full border px-3 py-0.5 text-[11px] font-bold leading-tight whitespace-nowrap transition-colors duration-150 ${
                   isSelected
@@ -877,68 +1069,68 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
 
       {/* Bottom Controls Bar */}
       {!hideBottomControls && (
-      <div className={`absolute bottom-4 left-4 flex items-center gap-2 z-20 pointer-events-none ${studioMode ? '' : 'right-3 justify-between'}`}>
-        <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-vanilla-light/95 border border-greige shadow-nb-sm p-1">
+        <div className={`absolute bottom-4 left-4 flex items-center gap-2 z-20 pointer-events-none ${studioMode ? '' : 'right-3 justify-between'}`}>
+          <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-vanilla-light/95 border border-greige shadow-nb-sm p-1">
+            <button
+              type="button"
+              onClick={() => handleZoom(-10)}
+              className="w-8 h-8 rounded-full hover:bg-gold flex items-center justify-center text-bordeaux"
+              aria-label="Zoom in"
+            >
+              <ZoomIn className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleZoom(10)}
+              className="w-8 h-8 rounded-full hover:bg-gold flex items-center justify-center text-bordeaux"
+              aria-label="Zoom out"
+            >
+              <ZoomOut className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setAutoRotate((v) => !v)}
+              className={`w-8 h-8 rounded-full flex items-center justify-center ${
+                autoRotate ? 'bg-teal text-vanilla' : 'hover:bg-gold text-bordeaux'
+              }`}
+              aria-label={autoRotate ? 'Pause auto-rotate' : 'Start auto-rotate'}
+            >
+              {autoRotate ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={handleReset}
+              className="w-8 h-8 rounded-full hover:bg-gold flex items-center justify-center text-bordeaux"
+              aria-label="Reset to starting direction"
+              title="Reset to starting facing direction"
+            >
+              <RotateCcw className="w-4 h-4" />
+            </button>
+          </div>
+
           <button
             type="button"
-            onClick={() => handleZoom(-10)}
-            className="w-8 h-8 rounded-full hover:bg-gold flex items-center justify-center text-bordeaux"
-            aria-label="Zoom in"
+            onClick={handleToggleFullscreen}
+            className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-vanilla-light/95 border border-greige shadow-nb-sm px-3.5 py-2 text-xs font-extrabold text-bordeaux hover:bg-gold"
           >
-            <ZoomIn className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleZoom(10)}
-            className="w-8 h-8 rounded-full hover:bg-gold flex items-center justify-center text-bordeaux"
-            aria-label="Zoom out"
-          >
-            <ZoomOut className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setAutoRotate((v) => !v)}
-            className={`w-8 h-8 rounded-full flex items-center justify-center ${
-              autoRotate ? 'bg-teal text-vanilla' : 'hover:bg-gold text-bordeaux'
-            }`}
-            aria-label={autoRotate ? 'Pause auto-rotate' : 'Start auto-rotate'}
-          >
-            {autoRotate ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-          </button>
-          <button
-            type="button"
-            onClick={handleReset}
-            className="w-8 h-8 rounded-full hover:bg-gold flex items-center justify-center text-bordeaux"
-            aria-label="Reset to starting direction"
-            title="Reset to starting facing direction"
-          >
-            <RotateCcw className="w-4 h-4" />
+            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            {isFullscreen ? 'Exit' : 'Fullscreen'}
           </button>
         </div>
-
-        <button
-          type="button"
-          onClick={handleToggleFullscreen}
-          className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-vanilla-light/95 border border-greige shadow-nb-sm px-3.5 py-2 text-xs font-extrabold text-bordeaux hover:bg-gold"
-        >
-          {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-          {isFullscreen ? 'Exit' : 'Fullscreen'}
-        </button>
-      </div>
       )}
 
-      {/* Loading / Error Overlays */}
+      {/* Initial-load-only overlay (never shown when jumping between spheres) */}
       {loading && (
-        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-bordeaux/90 text-vanilla gap-2">
-          <Loader2 className="w-7 h-7 animate-spin text-gold" />
+        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-[#1A1A1A]/95 text-[#F2F1E8] gap-2">
+          <Loader2 className="w-7 h-7 animate-spin text-[#F7D15C]" />
           <p className="text-xs font-bold">Loading 360° photo sphere...</p>
         </div>
       )}
 
       {loadError && !loading && (
-        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-bordeaux/95 text-vanilla px-6 text-center gap-2">
-          <p className="text-sm font-black text-gold">360° Viewer Error</p>
-          <p className="text-xs text-vanilla/85">{loadError}</p>
+        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-[#1A1A1A]/95 text-[#F2F1E8] px-6 text-center gap-2">
+          <p className="text-sm font-black text-[#F7D15C]">360° Viewer Error</p>
+          <p className="text-xs text-[#F2F1E8]/85">{loadError}</p>
         </div>
       )}
     </div>

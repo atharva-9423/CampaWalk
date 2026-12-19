@@ -63,8 +63,12 @@ def _hazard_label(cat: str) -> str:
 def _parse_intent(text: str) -> tuple[str, str]:
     """Deterministic, transparent intent parser for CAMPA WALK road-safety voice commands."""
     q = " ".join(text.strip().lower().split())
-    # Strip wake-word prefix if the STT transcript included it
-    q = re.sub(r"^(hey|hi|ok|okay)\s+campa[,\s]*", "", q).strip()
+    # Strip wake-word prefix (including common Indian-English STT spellings)
+    q = re.sub(
+        r"^(?:hey|hi|ok|okay|a)\s+(?:campa|camper|kampa|compass|campus)[,\s.]*",
+        "",
+        q,
+    ).strip()
     if not q:
         return "HELP", ""
 
@@ -72,14 +76,15 @@ def _parse_intent(text: str) -> tuple[str, str]:
         return "GO_HOME", ""
 
     dest_match = re.search(
-        r"(?:take me to|go to|navigate to|route to|directions to|head to)\s+(.+)",
+        r"(?:i want to go to|want to go to|take me to|go to|navigate to|route to|directions to|how do i get to|way to|head to|take me)\s+(.+)",
         q,
     )
     if dest_match:
         dest = dest_match.group(1).strip(" .,!?")
         if dest in ("home", "my home", "my house"):
             return "GO_HOME", ""
-        return "GO_DESTINATION", dest
+        if dest:
+            return "GO_DESTINATION", dest
 
     if re.search(
         r"\b(hazard|pothole|block|roadblock|obstacle|waterlog|danger|safe|alert|ahead|near me|around me)\b",
