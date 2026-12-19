@@ -97,33 +97,6 @@ jobs:
           if "CampaWakeService" not in text:
               text = text.replace("</application>", services + "\n    </application>", 1)
           manifest.write_text(text, encoding="utf-8")
-
-          # 2. Ensure Kotlin Android plugin is enabled in root & app Gradle files
-          root_gradle = Path("android/build.gradle")
-          rg = root_gradle.read_text(encoding="utf-8")
-          if "kotlin-gradle-plugin" not in rg:
-              rg = rg.replace(
-                  "dependencies {",
-                  'dependencies {\n        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.0.21"',
-                  1,
-              )
-              root_gradle.write_text(rg, encoding="utf-8")
-
-          app_gradle = Path("android/app/build.gradle")
-          ag = app_gradle.read_text(encoding="utf-8")
-          if "kotlin-android" not in ag and "org.jetbrains.kotlin.android" not in ag:
-              ag = ag.replace(
-                  "apply plugin: 'com.android.application'",
-                  "apply plugin: 'com.android.application'\napply plugin: 'kotlin-android'",
-                  1,
-              )
-          if "jvmTarget" not in ag:
-              ag = ag.replace(
-                  "android {",
-                  "android {\n    kotlinOptions {\n        jvmTarget = '21'\n    }",
-                  1,
-              )
-          app_gradle.write_text(ag, encoding="utf-8")
           PY
           npx cap sync android
 
