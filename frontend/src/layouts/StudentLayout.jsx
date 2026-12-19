@@ -85,7 +85,7 @@ export function StudentLayout() {
   return (
     <div className="min-h-dvh flex flex-col lg:flex-row">
       {/* Desktop Sidebar — Cream Paper with Matte Charcoal Active Pill */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-dvh bg-[#F2F1E8] text-[#1A1A1A] border-r border-[#D7D4C5] p-5">
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-dvh lg:z-20 bg-[#F2F1E8] text-[#1A1A1A] border-r border-[#D7D4C5] p-5">
         <BrandLogo showTagline />
         <nav className="mt-8 flex-1 space-y-1.5" aria-label="Student navigation">
           {NAV_ITEMS.map(({ to, label, icon: Icon, end }) => (

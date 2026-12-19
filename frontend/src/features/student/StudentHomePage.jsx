@@ -17,6 +17,7 @@ import { api } from '../../services/api';
 import { formatShortDate, getTimeGreeting } from '../../utils/formatters';
 import { requestFastLocation } from '../../utils/geolocation';
 import { useLiveRefresh } from '../../hooks/useLiveRefresh';
+import pallottiCampusBg from '../../assets/pallotti-campus-bg.webp';
 
 export function StudentHomePage() {
   const { profile, updatePreferredCategory } = useAuth();
@@ -116,20 +117,35 @@ export function StudentHomePage() {
   };
 
   return (
-    <div className="space-y-6 animate-cw-fade">
-      {/* Greeting Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <p className="text-[11px] font-extrabold uppercase tracking-[0.12em] text-cherry">
-            {getTimeGreeting()}
-          </p>
-          <h1 className="text-3xl sm:text-4xl lg:text-5xl font-black tracking-tight text-bordeaux mt-0.5">
-            {profile?.full_name?.split(' ')[0] || 'Student'}
-          </h1>
-          <p className="text-sm font-semibold text-greige-dark mt-1">
-            {profile?.institute_name || 'Your participating institution'}
-          </p>
-        </div>
+    <>
+      {/* Full-bleed Home Background — crops cleanly from sides on narrow mobile screens, zero stretch/shrink */}
+      <div
+        className="fixed inset-0 lg:left-64 z-0 pointer-events-none overflow-hidden"
+        aria-hidden="true"
+      >
+        <img
+          src={pallottiCampusBg}
+          alt=""
+          className="w-full h-full object-cover object-center select-none"
+        />
+        {/* Subtle tint for legibility while keeping the campus photo bright & clear */}
+        <div className="absolute inset-0 bg-[#F2F1E8]/25" />
+      </div>
+
+      <div className="relative z-10 space-y-6 animate-cw-fade">
+        {/* Greeting Header */}
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 rounded-[1.5rem] bg-[#F2F1E8]/85 backdrop-blur-sm border border-[#D7D4C5] px-5 py-4">
+          <div>
+            <p className="text-[11px] font-extrabold uppercase tracking-[0.12em] text-cherry">
+              {getTimeGreeting()}
+            </p>
+            <h1 className="text-3xl sm:text-4xl lg:text-5xl font-black tracking-tight text-bordeaux mt-0.5">
+              {profile?.full_name?.split(' ')[0] || 'Student'}
+            </h1>
+            <p className="text-sm font-semibold text-charcoal-light mt-1">
+              {profile?.institute_name || 'Your participating institution'}
+            </p>
+          </div>
 
         <button
           type="button"
@@ -156,7 +172,7 @@ export function StudentHomePage() {
       )}
 
       {/* Road-User Category Selector */}
-      <div className="space-y-2">
+      <div className="space-y-2 rounded-[1.5rem] bg-[#F2F1E8]/85 backdrop-blur-sm border border-[#D7D4C5] p-3.5">
         <div className="flex items-center justify-between px-1">
           <span className="cw-label mb-0">Travel mode</span>
           {capabilities[category] === false && (
@@ -332,6 +348,7 @@ export function StudentHomePage() {
           </section>
         </div>
       )}
-    </div>
+      </div>
+    </>
   );
 }
