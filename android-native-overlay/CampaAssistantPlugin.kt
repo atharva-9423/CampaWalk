@@ -126,7 +126,7 @@ class CampaAssistantPlugin : Plugin() {
         val idToken = call.getString("idToken")
         CampaBackendClient.saveAuth(context, apiBase, idToken)
         val intent = Intent(context, CampaAssistantActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             putExtra(CampaAssistantActivity.EXTRA_AUTO_LISTEN, true)
         }
         context.startActivity(intent)

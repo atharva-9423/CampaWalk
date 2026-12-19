@@ -29,7 +29,7 @@ class CampaVoiceInteractionSession(context: android.content.Context) : VoiceInte
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
         val launch = Intent(context, CampaAssistantActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             putExtra(CampaAssistantActivity.EXTRA_AUTO_LISTEN, true)
         }
         context.startActivity(launch)

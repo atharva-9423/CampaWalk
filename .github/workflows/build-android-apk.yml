@@ -91,8 +91,10 @@ jobs:
                   <activity
                       android:name="com.campawalk.app.CampaAssistantActivity"
                       android:exported="true"
-                      android:launchMode="singleTop"
+                      android:taskAffinity=""
+                      android:launchMode="singleInstance"
                       android:excludeFromRecents="true"
+                      android:finishOnTaskLaunch="true"
                       android:showWhenLocked="true"
                       android:turnScreenOn="true"
                       android:theme="@android:style/Theme.Translucent.NoTitleBar">

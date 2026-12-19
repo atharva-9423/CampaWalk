@@ -90,13 +90,26 @@ class CampaAssistantActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun dismissOverlay() {
+        try {
+            recognizer?.destroy()
+            recognizer = null
+        } catch (_: Exception) {
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            finishAndRemoveTask()
+        } else {
+            finish()
+        }
+    }
+
     private fun buildFloatingUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             setBackgroundColor(Color.parseColor("#66000000"))
             setPadding(dp(14), dp(16), dp(14), dp(22))
-            setOnClickListener { finish() }
+            setOnClickListener { dismissOverlay() }
         }
 
         val card = LinearLayout(this).apply {
@@ -145,7 +158,7 @@ class CampaAssistantActivity : Activity(), TextToSpeech.OnInitListener {
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             setPadding(dp(12), dp(4), dp(4), dp(4))
-            setOnClickListener { finish() }
+            setOnClickListener { dismissOverlay() }
         }
 
         header.addView(badge)
@@ -207,7 +220,7 @@ class CampaAssistantActivity : Activity(), TextToSpeech.OnInitListener {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }
                 startActivity(i)
-                finish()
+                dismissOverlay()
             }
         }
 

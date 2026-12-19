@@ -275,7 +275,7 @@ class CampaOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
                         val ask = Intent(this, CampaAssistantActivity::class.java).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
                             putExtra(CampaAssistantActivity.EXTRA_AUTO_LISTEN, true)
                         }
                         startActivity(ask)
