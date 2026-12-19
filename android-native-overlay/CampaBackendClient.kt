@@ -55,6 +55,7 @@ object CampaBackendClient {
     private const val PREFS = "campa_assistant_prefs"
     private const val KEY_API_BASE = "api_base_url"
     private const val KEY_ID_TOKEN = "id_token"
+    private const val KEY_DEFAULT_EVER_SET = "default_assistant_ever_set"
     private const val DEFAULT_API_BASE = "https://campawalk.onrender.com"
 
     private val executor = Executors.newSingleThreadExecutor()
@@ -81,6 +82,16 @@ object CampaBackendClient {
     fun getIdToken(context: Context): String {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return prefs.getString(KEY_ID_TOKEN, "")?.trim() ?: ""
+    }
+
+    fun markDefaultAssistantEverSet(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_DEFAULT_EVER_SET, true).apply()
+    }
+
+    fun wasDefaultAssistantEverSet(context: Context): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_DEFAULT_EVER_SET, false)
     }
 
     fun hasWakePhrase(raw: String): Boolean {

@@ -60,6 +60,8 @@ function getNativeCampaPlugin() {
   return window.Capacitor?.Plugins?.CampaAssistant || null;
 }
 
+const DEFAULT_EVER_SET_KEY = 'cw_default_assistant_ever_set';
+
 export function CampaVoiceAssistant() {
   const [open, setOpen] = useState(false);
   const [listening, setListening] = useState(false);
@@ -79,6 +81,13 @@ export function CampaVoiceAssistant() {
   const [savingHome, setSavingHome] = useState(false);
   const [nativeWakeActive, setNativeWakeActive] = useState(false);
   const [isDefaultAssistant, setIsDefaultAssistant] = useState(false);
+  const [hiddenForever, setHiddenForever] = useState(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem(DEFAULT_EVER_SET_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [statusNote, setStatusNote] = useState('');
 
   const recRef = useRef(null);
@@ -101,7 +110,18 @@ export function CampaVoiceAssistant() {
     }
     try {
       const def = await nativePlugin.isDefaultAssistant();
-      setIsDefaultAssistant(Boolean(def?.isDefault));
+      const nowDefault = Boolean(def?.isDefault);
+      const everSet = Boolean(def?.everSet || nowDefault);
+      setIsDefaultAssistant(nowDefault);
+      if (everSet) {
+        try {
+          window.localStorage.setItem(DEFAULT_EVER_SET_KEY, '1');
+        } catch {
+          // ignore
+        }
+        setHiddenForever(true);
+        setOpen(false);
+      }
     } catch {
       // ignore
     }
@@ -111,9 +131,20 @@ export function CampaVoiceAssistant() {
   useEffect(() => {
     if (!nativePlugin) return undefined;
     syncNativeAuth();
+    // Re-check immediately when returning from Android Default Assistant Settings
+    const onFocus = () => syncNativeAuth();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncNativeAuth();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
     // Refresh stored native token periodically (Firebase tokens expire every ~60 min)
     const id = window.setInterval(syncNativeAuth, 35 * 60 * 1000);
-    return () => window.clearInterval(id);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(id);
+    };
   }, [nativePlugin, syncNativeAuth]);
 
   useEffect(() => {
@@ -357,6 +388,12 @@ export function CampaVoiceAssistant() {
       setStatusNote(err?.message || 'Could not toggle native Android assistant.');
     }
   };
+
+  // Once user sets CAMPA WALK as Android's default assistant app, hide the in-app button
+  // permanently (token sync above stays active invisibly). Only reinstalling brings it back.
+  if (nativePlugin && hiddenForever) {
+    return null;
+  }
 
   return (
     <>

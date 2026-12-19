@@ -36,8 +36,13 @@ class CampaAssistantPlugin : Plugin() {
         val assistant = Settings.Secure.getString(context.contentResolver, "assistant") ?: ""
         val voice = Settings.Secure.getString(context.contentResolver, "voice_interaction_service") ?: ""
         val isDefault = assistant.contains(context.packageName) || voice.contains(context.packageName)
+        if (isDefault) {
+            CampaBackendClient.markDefaultAssistantEverSet(context)
+        }
+        val everSet = isDefault || CampaBackendClient.wasDefaultAssistantEverSet(context)
         val ret = JSObject().apply {
             put("isDefault", isDefault)
+            put("everSet", everSet)
         }
         call.resolve(ret)
     }
