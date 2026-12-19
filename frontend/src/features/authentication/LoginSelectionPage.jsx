@@ -2,6 +2,7 @@ import { useRef } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { ArrowUpRight, Building2, GraduationCap, ShieldCheck } from 'lucide-react';
 import { BrandLogo } from '../../components/BrandLogo';
+import { CampusBackground } from '../../components/CampusBackground';
 import { ConfigBanner } from '../../components/StateViews';
 import { useAuth } from '../../contexts/AuthContext';
 import { useGsapStagger } from '../../hooks/useGsapReveal';
@@ -23,19 +24,21 @@ export function LoginSelectionPage() {
   }
 
   return (
-    <div ref={rootRef} className="min-h-dvh bg-[#F2F1E8] text-[#1A1A1A] flex flex-col justify-between px-4 sm:px-6 lg:px-10 py-6">
+    <div ref={rootRef} className="relative min-h-dvh text-[#1A1A1A] flex flex-col justify-between px-4 sm:px-6 lg:px-10 py-6">
+      <CampusBackground tintClass="bg-[#F2F1E8]/30" />
+
       {/* Top Bar — Cream Paper + Circular Hairline Pill */}
-      <header className="max-w-5xl w-full mx-auto flex items-center justify-between gap-3">
+      <header className="relative z-10 max-w-5xl w-full mx-auto flex items-center justify-between gap-3 rounded-full bg-[#F2F1E8]/85 backdrop-blur-sm border border-[#D7D4C5] px-4 py-2.5">
         <BrandLogo />
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#D7D4C5] bg-transparent px-4 py-1.5 text-xs font-semibold text-[#1A1A1A]">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#D7D4C5] bg-white/90 px-4 py-1.5 text-xs font-semibold text-[#1A1A1A]">
           <ShieldCheck className="w-3.5 h-3.5 text-[#1A1A1A]" />
           Verified Access Only
         </span>
       </header>
 
-      <main className="max-w-5xl w-full mx-auto py-8 sm:py-12 space-y-8">
+      <main className="relative z-10 max-w-5xl w-full mx-auto py-8 sm:py-12 space-y-8">
         {/* Bold Uppercase Editorial Heading matching Phone 1 */}
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-5">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-5 rounded-[2rem] bg-[#F2F1E8]/85 backdrop-blur-sm border border-[#D7D4C5] p-6 sm:p-7">
           <div className="space-y-3 max-w-2xl">
             <span
               data-gsap="reveal"
@@ -201,7 +204,7 @@ export function LoginSelectionPage() {
         </div>
       </main>
 
-      <footer className="max-w-5xl w-full mx-auto pt-4 border-t border-[#D7D4C5] flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-[#66635A]">
+      <footer className="relative z-10 max-w-5xl w-full mx-auto rounded-full bg-[#F2F1E8]/85 backdrop-blur-sm border border-[#D7D4C5] px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#5D5B54]">
         <span>CAMPA WALK · Smart Road Safety &amp; Commute Intelligence</span>
         <span>TECHNEX 2026 – R4 Hackathon</span>
       </footer>

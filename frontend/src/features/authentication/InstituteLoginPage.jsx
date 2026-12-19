@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Building2, CheckCircle2, Eye, EyeOff, Loader2, Shield } from 'lucide-react';
 import { BrandLogo } from '../../components/BrandLogo';
+import { CampusBackground } from '../../components/CampusBackground';
 import { ConfigBanner } from '../../components/StateViews';
 import { useAuth } from '../../contexts/AuthContext';
 
@@ -48,10 +49,12 @@ export function InstituteLoginPage() {
   };
 
   return (
-    <div className="min-h-dvh flex flex-col p-4 sm:p-6">
-      <div className="max-w-lg w-full mx-auto flex-1 flex flex-col justify-center py-6 space-y-5 animate-cw-fade">
-        <div className="flex items-center justify-between gap-3">
-          <Link to="/login" className="cw-icon-btn" aria-label="Back to login selection">
+    <div className="relative min-h-dvh flex flex-col p-4 sm:p-6">
+      <CampusBackground tintClass="bg-[#F2F1E8]/28" />
+
+      <div className="relative z-10 max-w-lg w-full mx-auto flex-1 flex flex-col justify-center py-6 space-y-5 animate-cw-fade">
+        <div className="flex items-center justify-between gap-3 rounded-full bg-[#F2F1E8]/88 backdrop-blur-sm border border-[#D7D4C5] px-3 py-2">
+          <Link to="/login" className="cw-icon-btn bg-white" aria-label="Back to login selection">
             <ArrowLeft className="w-4 h-4" />
           </Link>
           <BrandLogo compact />
