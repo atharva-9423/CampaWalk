@@ -4,80 +4,105 @@ export default {
   theme: {
     extend: {
       colors: {
+        // Editorial Cream Paper + Flat Color-Block Light Palette (inspired by 3-phone reference)
         vanilla: {
-          DEFAULT: '#F4EDE3',
-          light: '#FAF6F0',
-          warm: '#EDE3D5',
+          DEFAULT: '#F2F1E8', // Warm Cream Paper canvas
+          light: '#FFFFFF',   // Pure crisp white cards & inner sheets
+          warm: '#EAE8DC',    // Subtle cream hover surface
         },
         oat: {
-          DEFAULT: '#D9CEC1',
-          light: '#EBE3D9',
-          soft: '#E4DACD',
-          dark: '#C4B5A4',
+          DEFAULT: '#E8E6DA', // Soft cream section surface
+          light: '#F7F6F0',   // Whisper cream surface
+          soft: '#DFDCD0',
+          dark: '#CBC7B8',
         },
         greige: {
-          DEFAULT: '#B5A69D',
-          light: '#D2C6BE',
-          dark: '#6D6057',
+          DEFAULT: '#D7D4C5', // Crisp hairline border for circular buttons & inputs
+          light: '#E7E5DA',
+          dark: '#66635A',    // Calm editorial metadata text
         },
+        violet: {
+          DEFAULT: '#6E46F4', // Electric Violet block (reference: Uber / Stage 1)
+          soft: '#EDE8FE',
+          deep: '#4A28B8',
+        },
+        lime: {
+          DEFAULT: '#C7DE74', // Soft Acid Lime block (reference: Google)
+          soft: '#EEF6CF',
+          deep: '#3D4E0D',
+        },
+        mustard: {
+          DEFAULT: '#F7D15C', // Warm Mustard Gold block (reference: Amazon / Stage 3)
+          soft: '#FCF1C9',
+          deep: '#785A06',
+        },
+        terracotta: {
+          DEFAULT: '#D05B50', // Terracotta Coral block (reference: Stage 2)
+          soft: '#F8E3E0',
+          deep: '#872E26',
+        },
+        // Semantic aliases mapped cleanly across all existing screens
         cherry: {
-          DEFAULT: '#542126',
-          light: '#6F2E34',
-          soft: '#EEDCDD',
-          deep: '#3D161A',
+          DEFAULT: '#D05B50', // Terracotta Coral (flat, strong white-text contrast)
+          light: '#C24D42',
+          soft: '#F8E3E0',
+          deep: '#872E26',
         },
         bordeaux: {
-          DEFAULT: '#291218',
-          soft: '#3D1C24',
-          deep: '#190A0E',
+          DEFAULT: '#1A1A1A', // Matte Charcoal Ink
+          soft: '#2B2B2B',
+          deep: '#111111',
         },
         teal: {
-          DEFAULT: '#2F7775',
-          light: '#3E928F',
-          soft: '#D4E4E3',
-          deep: '#1E5250',
+          DEFAULT: '#6E46F4', // Electric Violet primary action accent
+          light: '#5D35E3',
+          soft: '#EDE8FE',
+          deep: '#4A28B8',
         },
         sage: {
-          DEFAULT: '#718B78',
-          light: '#8BA391',
-          soft: '#DCE5DD',
-          deep: '#354E3C',
+          DEFAULT: '#487E45', // Crisp Botanical Green (readable with white text)
+          light: '#3B6B38',
+          soft: '#EEF6CF',    // Soft Lime wash
+          deep: '#2E542B',
         },
         mutedred: {
-          DEFAULT: '#9E3F45',
-          light: '#B65359',
-          soft: '#EED8D9',
-          deep: '#73272C',
+          DEFAULT: '#D05B50', // Terracotta Coral hazard alert
+          light: '#BF4E43',
+          soft: '#F8E3E0',
+          deep: '#872E26',
         },
         gold: {
-          DEFAULT: '#D6C09A',
-          light: '#E9DCC3',
-          soft: '#F2E9D7',
-          deep: '#7E6131',
+          DEFAULT: '#F7D15C', // Warm Mustard Gold highlight
+          light: '#FAE08B',
+          soft: '#FCF1C9',
+          deep: '#785A06',
         },
         charcoal: {
-          DEFAULT: '#2E2E2E',
-          muted: '#464240',
-          light: '#5F5751',
+          DEFAULT: '#1F1F1D',
+          muted: '#403F3B',
+          light: '#5D5B54',
         },
       },
       fontFamily: {
-        sans: ['Inter', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
+        display: ['"Space Grotesk"', 'system-ui', '-apple-system', 'sans-serif'],
+        sans: ['"Plus Jakarta Sans"', 'system-ui', '-apple-system', 'sans-serif'],
       },
       borderRadius: {
-        card: '1.5rem',
-        sheet: '1.85rem',
+        card: '1.75rem',
+        sheet: '2rem',
         pill: '9999px',
+        squircle: '1.25rem',
       },
+      // Flat editorial depth — zero colored glow effects
       boxShadow: {
-        nb: '3px 3px 0px #291218',
-        'nb-sm': '2px 2px 0px #291218',
-        'nb-md': '4px 4px 0px #291218',
-        'nb-lg': '5px 5px 0px #291218',
-        'nb-cherry': '3px 3px 0px #542126',
-        'nb-gold': '3px 3px 0px #D6C09A',
-        'nb-teal': '3px 3px 0px #2F7775',
-        'nb-sheet': '0 -6px 0px #291218',
+        nb: '0 1px 0 rgba(26, 26, 26, 0.04)',
+        'nb-sm': '0 1px 2px rgba(26, 26, 26, 0.05)',
+        'nb-md': '0 10px 24px -16px rgba(26, 26, 26, 0.16)',
+        'nb-lg': '0 18px 40px -20px rgba(26, 26, 26, 0.2)',
+        'nb-cherry': 'none',
+        'nb-gold': 'none',
+        'nb-teal': 'none',
+        'nb-sheet': '0 -4px 18px -12px rgba(26, 26, 26, 0.12)',
       },
     },
   },

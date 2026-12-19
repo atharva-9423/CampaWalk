@@ -49,6 +49,13 @@ class Settings(BaseSettings):
     MAX_IMAGE_UPLOAD_BYTES: int = 5 * 1024 * 1024  # 5 MB raw upload accepted before optimization
     MAX_FIRESTORE_IMAGE_BYTES: int = 600 * 1024  # 600 KB persisted in Firestore (<1 MiB doc limit with base64)
 
+    # Optional Neural AI-Image Detection API (for catching metadata-stripped AI images)
+    # Supported: "huggingface" (using HUGGINGFACE_API_TOKEN) or empty (local metadata/forensic checks only)
+    AI_IMAGE_DETECTOR_PROVIDER: str = ""
+    HUGGINGFACE_API_TOKEN: str = ""
+    AI_IMAGE_DETECTOR_MODEL: str = "Ateeqq/ai-vs-human-image-detector"
+    AI_IMAGE_REJECT_THRESHOLD: float = 0.72
+
     # Rate Limiting
     RATE_LIMIT_DEFAULT: str = "60/minute"
     RATE_LIMIT_AUTH: str = "10/minute"

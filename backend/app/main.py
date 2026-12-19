@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-from app.api import auth, health, institute, notifications, reports, routes
+from app.api import assistant, auth, health, institute, notifications, panoramas, reports, routes
 from app.core.config import get_settings
 from app.core.firebase import initialize_firebase
 from app.middleware.rate_limit import limiter
@@ -24,8 +24,27 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     initialize_firebase()
+    # Pre-warm local neural AI image detector in background thread so first upload is instant
+    if settings.AI_IMAGE_DETECTOR_PROVIDER.lower().strip() == "local_transformers":
+        import threading
+        from app.services.ai_image_detector import _get_local_pipeline
+
+        model_id = settings.AI_IMAGE_DETECTOR_MODEL.strip() or "Ateeqq/ai-vs-human-image-detector"
+        threading.Thread(
+            target=lambda: _safe_prewarm(model_id),
+            daemon=True,
+        ).start()
     yield
     await close_http_client()
+
+
+def _safe_prewarm(model_id: str) -> None:
+    try:
+        from app.services.ai_image_detector import _get_local_pipeline
+
+        _get_local_pipeline(model_id)
+    except Exception as exc:
+        logger.warning("Optional local AI image detector pre-warm skipped: %s", exc)
 
 
 app = FastAPI(
@@ -83,6 +102,8 @@ app.include_router(routes.router, prefix=prefix)
 app.include_router(reports.router, prefix=prefix)
 app.include_router(institute.router, prefix=prefix)
 app.include_router(notifications.router, prefix=prefix)
+app.include_router(panoramas.router, prefix=prefix)
+app.include_router(assistant.router, prefix=prefix)
 
 
 @app.get("/", tags=["Root"])

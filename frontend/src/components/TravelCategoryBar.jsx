@@ -12,7 +12,7 @@ const ICONS = {
 export function TravelCategoryBar({ value, onChange, disabled = false, unsupported = {} }) {
   return (
     <div
-      className="bg-bordeaux rounded-[1.5rem] border-[1.5px] border-bordeaux shadow-nb p-2 overflow-x-auto"
+      className="bg-bordeaux rounded-[1.5rem] border border-greige shadow-nb p-2 overflow-x-auto"
       role="radiogroup"
       aria-label="Road-user travel category"
     >
@@ -36,7 +36,7 @@ export function TravelCategoryBar({ value, onChange, disabled = false, unsupport
               }
               className={`relative flex flex-col items-center justify-center gap-1 rounded-[1.05rem] py-2.5 px-1.5 text-[11px] font-bold transition-all duration-150 focus-visible:outline-gold ${
                 isActive
-                  ? 'bg-gold text-bordeaux border-[1.5px] border-bordeaux shadow-[2px_2px_0px_#542126] -translate-y-0.5'
+                  ? 'bg-gold text-bordeaux border border-greige shadow-nb-sm -translate-y-0.5'
                   : 'text-vanilla/85 border border-transparent hover:text-vanilla hover:bg-cherry/60'
               }`}
             >

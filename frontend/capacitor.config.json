@@ -1,0 +1,14 @@
+{
+  "appId": "com.campawalk.app",
+  "appName": "CAMPA WALK",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https",
+    "cleartext": false
+  },
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#F2F1E8"
+  }
+}

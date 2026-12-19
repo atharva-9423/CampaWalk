@@ -155,11 +155,11 @@ def update_report_status(
             ),
         )
 
-    if target_status == ReportStatus.REJECTED and not (payload.rejection_reason or "").strip():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="A rejection reason is required when rejecting a hazard report.",
-        )
+    effective_rejection_reason = (
+        (payload.rejection_reason or "").strip()
+        or (payload.admin_notes or "").strip()
+        or "Rejected during institutional review."
+    )
 
     if target_status == ReportStatus.RESOLVED and not (payload.resolution_description or "").strip():
         raise HTTPException(
@@ -177,8 +177,9 @@ def update_report_status(
         updates["verifiedAt"] = now
         updates["verifiedBy"] = admin.full_name
     if target_status == ReportStatus.REJECTED:
-        updates["rejectionReason"] = (payload.rejection_reason or "").strip()
+        updates["rejectionReason"] = effective_rejection_reason
         updates["rejectedAt"] = now
+        updates["rejectedBy"] = admin.full_name
     if target_status == ReportStatus.RESOLVED:
         updates["resolutionDescription"] = (payload.resolution_description or "").strip()
         updates["resolvedAt"] = now
@@ -186,9 +187,9 @@ def update_report_status(
 
     updated = repo.update_report(report_id, updates)
     history_note = (
-        payload.admin_notes
-        or payload.rejection_reason
-        or payload.resolution_description
+        (payload.admin_notes or "").strip()
+        or (effective_rejection_reason if target_status == ReportStatus.REJECTED else "")
+        or (payload.resolution_description or "").strip()
         or f"Status updated to {target_status.value}."
     )
     repo.append_status_history(
@@ -322,6 +323,48 @@ def assign_report_issue(
             send_fcm_notification(fcm_token, notif_title, notif_body, {"reportId": report_id})
 
     return _format_admin_report(updated, issue)
+
+
+@router.delete("/reports/{report_id}")
+def delete_institute_report(
+    report_id: str,
+    admin: AuthenticatedUser = Depends(require_institute_admin),
+):
+    """Permanently delete a hazard report, linked issues, and stored photograph."""
+    try:
+        report = _get_authorized_report(report_id, admin)
+    except FirebaseUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+
+    image_deleted = False
+    image_url = str(report.get("imageUrl") or "")
+    if "/reports/images/" in image_url:
+        image_id = image_url.rsplit("/", 1)[-1].split("?", 1)[0]
+        if image_id:
+            try:
+                image_deleted = repo.delete_hazard_image_firestore(image_id)
+            except Exception:
+                image_deleted = False
+
+    try:
+        deleted_issues = repo.delete_report(report_id)
+        repo.log_admin_activity(
+            institute_id=admin.institute_id,
+            admin_uid=admin.uid,
+            admin_name=admin.full_name,
+            action="REPORT_DELETED",
+            target_id=report_id,
+            details={"category": report.get("category"), "status": report.get("status"), "deletedIssues": deleted_issues},
+        )
+    except FirebaseUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+
+    return {
+        "deleted": True,
+        "report_id": report_id,
+        "deleted_issues": deleted_issues,
+        "image_deleted": image_deleted,
+    }
 
 
 @router.get("/analytics")

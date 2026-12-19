@@ -14,10 +14,10 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.constants import (
-    ACTIVE_HAZARD_STATUSES,
     HAZARD_BASE_SEVERITY,
     HAZARD_CATEGORY_LABELS,
     ROAD_USER_MULTIPLIERS,
+    VERIFIED_MAP_STATUSES,
     HazardCategory,
     ReportStatus,
     TravelCategory,
@@ -110,7 +110,8 @@ def assess_single_route(
             sampled.append(polyline[-1])
         polyline = sampled
 
-    active_statuses = {s.value for s in ACTIVE_HAZARD_STATUSES}
+    # Strict verification gate: only institution-verified / action-assigned hazards affect routing
+    verified_statuses = {s.value for s in VERIFIED_MAP_STATUSES}
     matched_hazards: List[Dict[str, Any]] = []
     verified_count = 0
     unverified_count = 0
@@ -119,7 +120,7 @@ def assess_single_route(
 
     for report in all_reports:
         status_str = str(report.get("status", ""))
-        if status_str not in active_statuses:
+        if status_str not in verified_statuses:
             continue
 
         try:
@@ -204,8 +205,8 @@ def assess_single_route(
                 "outdated_reports": 0,
             },
             "explanatory_factors": [
-                f"Checked all active hazard records for this institution within {int(corridor_radius)} m of the route.",
-                "Zero active reports matched this corridor. Road conditions outside recorded reports are unknown.",
+                f"Checked all institution-verified hazards within {int(corridor_radius)} m of the route.",
+                "Zero verified hazards matched this corridor. Pending or rejected reports are excluded until approved.",
             ],
             "matched_hazards": [],
         }
@@ -288,16 +289,67 @@ def assess_routes(
     travel_category: TravelCategory,
 ) -> List[Dict[str, Any]]:
     assessments = [assess_single_route(route, all_reports, travel_category) for route in routes]
+    route_meta = {r.get("route_id"): r for r in routes}
+
     # Add comparative ordering hint without falsely claiming absolute safety
     scored = [a for a in assessments if a["risk_score"] is not None]
-    if len(scored) >= 2:
-        min_score = min(a["risk_score"] for a in scored)
-        for a in assessments:
-            if a["risk_score"] == min_score:
-                a["comparative_note"] = "Lowest relative recorded-hazard exposure among compared routes."
-            elif a["risk_score"] is not None:
-                diff = round(a["risk_score"] - min_score, 1)
-                a["comparative_note"] = f"+{diff} higher relative score than the lowest-exposure option."
-            else:
-                a["comparative_note"] = "No hazard reports recorded along this option (data insufficient)."
+    any_verified_hazard = any((a.get("counts") or {}).get("verified_hazards", 0) > 0 for a in assessments)
+
+    if len(assessments) >= 2:
+        if scored:
+            min_score = min(a["risk_score"] for a in scored)
+            for a in assessments:
+                if a["risk_score"] is None:
+                    a["comparative_note"] = (
+                        "Zero active hazard reports recorded along this option (data coverage limited; "
+                        "does not guarantee complete safety)."
+                        if any_verified_hazard
+                        else "No hazard reports recorded along this option (data insufficient)."
+                    )
+                elif a["risk_score"] == min_score:
+                    a["comparative_note"] = (
+                        "Lowest relative recorded-hazard exposure among scored routes."
+                    )
+                else:
+                    diff = round(a["risk_score"] - min_score, 1)
+                    a["comparative_note"] = (
+                        f"+{diff} higher relative score than the lowest-exposure option."
+                    )
+
+    for a in assessments:
+        meta = route_meta.get(a.get("route_id")) or {}
+        if meta.get("is_hazard_detour"):
+            a["is_hazard_detour"] = True
+            a["avoided_hazard_count"] = meta.get("avoided_hazard_count", 0)
     return assessments
+
+
+def select_recommended_route_id(assessments: List[Dict[str, Any]]) -> Optional[str]:
+    """
+    Pick the route with the lowest recorded-hazard exposure (tie-broken by shortest duration).
+    When one route has recorded hazards and another has zero matched reports (None / INSUFFICIENT_DATA),
+    prefer the zero-recorded-hazard option ONLY as a lower-exposure comparison — callers must still
+    display the honest data-coverage disclaimer.
+    """
+    if not assessments:
+        return None
+    if len(assessments) == 1:
+        return assessments[0].get("route_id")
+
+    any_has_score = any(a.get("risk_score") is not None for a in assessments)
+    if not any_has_score:
+        # No hazard records on any route — default to the fastest route
+        best = min(
+            assessments,
+            key=lambda a: (float(a.get("duration_seconds") or float("inf")), float(a.get("distance_meters") or float("inf"))),
+        )
+        return best.get("route_id")
+
+    def rank_key(a: Dict[str, Any]) -> Tuple[float, int, float]:
+        score = 0.0 if a.get("risk_score") is None else float(a["risk_score"])
+        verified = int((a.get("counts") or {}).get("verified_hazards", 0))
+        duration = float(a.get("duration_seconds") or float("inf"))
+        return (score, verified, duration)
+
+    best = min(assessments, key=rank_key)
+    return best.get("route_id")

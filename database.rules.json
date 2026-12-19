@@ -57,6 +57,18 @@
         ".read": "auth != null && root.child('administrators').child(auth.uid).child('instituteId').val() === $instituteId",
         ".write": false
       }
+    },
+    "panoramas": {
+      "$instituteId": {
+        ".read": "auth != null && (root.child('students').child(auth.uid).child('instituteId').val() === $instituteId || root.child('administrators').child(auth.uid).child('instituteId').val() === $instituteId)",
+        ".write": false
+      }
+    },
+    "panoramaPaths": {
+      "$instituteId": {
+        ".read": "auth != null && (root.child('students').child(auth.uid).child('instituteId').val() === $instituteId || root.child('administrators').child(auth.uid).child('instituteId').val() === $instituteId)",
+        ".write": false
+      }
     }
   }
 }

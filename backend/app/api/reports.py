@@ -1,25 +1,29 @@
 import base64
 import io
+import logging
 import uuid
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from fastapi.responses import Response
 from PIL import Image, UnidentifiedImageError
 
+logger = logging.getLogger(__name__)
+
 from app.core.config import get_settings
 from app.core.constants import (
-    ACTIVE_HAZARD_STATUSES,
     ALLOWED_IMAGE_MIME_TYPES,
     HAZARD_CATEGORY_LABELS,
     IMAGE_EXTENSION_MAP,
     ReportStatus,
     UserRole,
+    VERIFIED_MAP_STATUSES,
 )
 from app.core.firebase import FirebaseUnavailableError
 from app.core.security import AuthenticatedUser, get_current_user, require_student
 from app.middleware.rate_limit import limiter
 from app.repositories.firebase_repo import FirebaseRepository
 from app.schemas.report import ReportCreateRequest
+from app.services.ai_image_detector import inspect_image_full
 from app.utils.geo import utc_now_iso
 
 router = APIRouter(prefix="/reports", tags=["Hazard Reporting"])
@@ -38,10 +42,10 @@ def _compress_for_firestore(data: bytes, max_bytes: int) -> tuple[bytes, str]:
         else:
             work = img.convert("RGB")
 
-        for max_dim in (1280, 1024, 800, 640):
+        for max_dim in (1280, 1024, 800, 640, 480):
             candidate = work.copy()
             candidate.thumbnail((max_dim, max_dim))
-            for quality in (80, 68, 56, 44):
+            for quality in (80, 68, 56, 44, 34):
                 buf = io.BytesIO()
                 candidate.save(buf, format="JPEG", quality=quality, optimize=True)
                 out = buf.getvalue()
@@ -75,12 +79,6 @@ async def upload_report_image(
     data = await file.read()
     if not data:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty.")
-    if len(data) > settings.MAX_IMAGE_UPLOAD_BYTES:
-        max_mb = round(settings.MAX_IMAGE_UPLOAD_BYTES / (1024 * 1024), 1)
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"Image exceeds the maximum allowed size of {max_mb} MB.",
-        )
 
     # Verify the bytes actually represent a valid image
     try:
@@ -90,6 +88,18 @@ async def upload_report_image(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="The uploaded file could not be verified as a valid image.",
+        )
+
+    # AI-Generated Image Metadata + optional Neural Vision Gate — run BEFORE compression/storage
+    ai_report = await inspect_image_full(data, content_type=content_type)
+    if ai_report["is_ai_detected"]:
+        reasons = "; ".join(ai_report["signals"][:3]) or "AI-generated footprints detected."
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"Upload automatically rejected: AI-generated image detected ({reasons}). "
+                "Please upload a genuine real-world photograph."
+            ),
         )
 
     backend = settings.IMAGE_STORAGE_BACKEND.lower().strip()
@@ -123,6 +133,7 @@ async def upload_report_image(
             "storage_backend": "firestore",
             "size_bytes": len(final_bytes),
             "content_type": final_type,
+            "ai_check": ai_report,
         }
 
     # Firebase Storage backend (Blaze plan)
@@ -149,7 +160,42 @@ async def upload_report_image(
         "storage_backend": "firebase_storage",
         "size_bytes": len(data),
         "content_type": content_type,
+        "ai_check": ai_report,
     }
+
+
+@router.post("/inspect-image")
+@limiter.limit(settings.RATE_LIMIT_REPORTS)
+async def inspect_report_image(
+    request: Request,
+    file: UploadFile = File(...),
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Run AI-generated image metadata & forensic tests without storing the image."""
+    content_type = (file.content_type or "").lower()
+    if content_type not in ALLOWED_IMAGE_MIME_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only JPEG, PNG, and WebP images are permitted.",
+        )
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty.")
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            img.verify()
+    except (UnidentifiedImageError, Exception):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid image file.")
+    res = await inspect_image_full(data, content_type=content_type)
+    logger.info(
+        "AI inspect file=%s verdict=%s score=%s neural_ai=%s signals=%s",
+        file.filename,
+        res.get("verdict"),
+        res.get("risk_score"),
+        res.get("neural_ai_probability"),
+        res.get("signals"),
+    )
+    return res
 
 
 @router.get("/images/{image_id}")
@@ -265,18 +311,18 @@ def list_my_reports(user: AuthenticatedUser = Depends(require_student)):
 @router.get("/nearby")
 def list_institution_active_hazards(user: AuthenticatedUser = Depends(require_student)):
     """
-    Return anonymized active hazard markers belonging to the student's institution
-    for map awareness and the student home screen.
+    Return ONLY institution-verified (`VERIFIED` / `ACTION_ASSIGNED`) hazard markers
+    for the main student app and map. Pending/rejected reports never appear here.
     """
     try:
         reports = repo.list_reports_by_institute(user.institute_id)
     except FirebaseUnavailableError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
 
-    active_set = {s.value for s in ACTIVE_HAZARD_STATUSES}
+    verified_set = {s.value for s in VERIFIED_MAP_STATUSES}
     markers = []
     for r in reports:
-        if r.get("status") not in active_set:
+        if r.get("status") not in verified_set:
             continue
         markers.append(
             {

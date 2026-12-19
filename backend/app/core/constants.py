@@ -168,3 +168,9 @@ ACTIVE_HAZARD_STATUSES: List[ReportStatus] = [
     ReportStatus.VERIFIED,
     ReportStatus.ACTION_ASSIGNED,
 ]
+
+# Only institution-verified hazards appear on the public student map and trigger routing/detours
+VERIFIED_MAP_STATUSES: List[ReportStatus] = [
+    ReportStatus.VERIFIED,
+    ReportStatus.ACTION_ASSIGNED,
+]

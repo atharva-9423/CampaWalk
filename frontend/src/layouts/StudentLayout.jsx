@@ -1,14 +1,18 @@
-import { useCallback, useEffect, useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { Bell, Compass, FileText, Home, LogOut, User } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Bell, Compass, FileText, Home, LogOut, Orbit, User } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { NotificationDrawer } from '../components/NotificationDrawer';
+import { CampaVoiceAssistant } from '../components/CampaVoiceAssistant';
 import { useAuth } from '../contexts/AuthContext';
 import { api } from '../services/api';
+import { emitDataUpdated, useLiveRefresh } from '../hooks/useLiveRefresh';
+import { useGsapPageEnter } from '../hooks/useGsapReveal';
 
 const NAV_ITEMS = [
   { to: '/student', label: 'Home', icon: Home, end: true },
   { to: '/student/explore', label: 'Explore', icon: Compass },
+  { to: '/student/360', label: '360°', icon: Orbit },
   { to: '/student/reports', label: 'Reports', icon: FileText },
   { to: '/student/profile', label: 'Profile', icon: User },
 ];
@@ -16,29 +20,37 @@ const NAV_ITEMS = [
 export function StudentLayout() {
   const { profile, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const mainRef = useRef(null);
+  useGsapPageEnter(mainRef, location.pathname);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [notifLoading, setNotifLoading] = useState(false);
   const [notifError, setNotifError] = useState('');
 
-  const loadNotifications = useCallback(async () => {
-    setNotifLoading(true);
-    setNotifError('');
+  const loadNotifications = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) {
+      setNotifLoading(true);
+      setNotifError('');
+    }
     try {
       const data = await api.getNotifications();
       setNotifications(data.notifications || []);
       setUnreadCount(data.unread_count || 0);
+      if (!silent) setNotifError('');
     } catch (err) {
-      setNotifError(err.message || 'Could not load notifications.');
+      if (!silent) setNotifError(err.message || 'Could not load notifications.');
     } finally {
-      setNotifLoading(false);
+      if (!silent) setNotifLoading(false);
     }
   }, []);
 
   useEffect(() => {
     loadNotifications();
   }, [loadNotifications]);
+
+  useLiveRefresh(() => loadNotifications({ silent: true }), { intervalMs: 8000 });
 
   const handleMarkRead = async (id) => {
     try {
@@ -47,6 +59,7 @@ export function StudentLayout() {
         prev.map((n) => (n.notificationId === id ? { ...n, readStatus: true } : n))
       );
       setUnreadCount((c) => Math.max(0, c - 1));
+      emitDataUpdated();
     } catch {
       // Keep UI honest
     }
@@ -57,6 +70,7 @@ export function StudentLayout() {
       await api.markAllNotificationsRead();
       setNotifications((prev) => prev.map((n) => ({ ...n, readStatus: true })));
       setUnreadCount(0);
+      emitDataUpdated();
     } catch {
       // Reconciles on refresh
     }
@@ -69,20 +83,20 @@ export function StudentLayout() {
 
   return (
     <div className="min-h-dvh flex flex-col lg:flex-row">
-      {/* Desktop Sidebar — Bordeaux Noir */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-dvh bg-bordeaux text-vanilla border-r-[1.5px] border-bordeaux p-5">
-        <BrandLogo light showTagline />
-        <nav className="mt-8 flex-1 space-y-2" aria-label="Student navigation">
+      {/* Desktop Sidebar — Cream Paper with Matte Charcoal Active Pill */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-dvh bg-[#F2F1E8] text-[#1A1A1A] border-r border-[#D7D4C5] p-5">
+        <BrandLogo showTagline />
+        <nav className="mt-8 flex-1 space-y-1.5" aria-label="Student navigation">
           {NAV_ITEMS.map(({ to, label, icon: Icon, end }) => (
             <NavLink
               key={to}
               to={to}
               end={end}
               className={({ isActive }) =>
-                `flex items-center gap-3 rounded-full px-4 py-2.5 text-sm font-bold border-[1.5px] transition-all ${
+                `flex items-center gap-3 rounded-full px-4 py-2.5 text-sm font-bold transition-colors ${
                   isActive
-                    ? 'bg-gold text-bordeaux border-bordeaux shadow-[2px_2px_0px_#542126]'
-                    : 'text-vanilla/85 border-transparent hover:bg-cherry/60 hover:text-vanilla'
+                    ? 'bg-[#1A1A1A] text-white'
+                    : 'text-[#5D5B54] hover:bg-white hover:text-[#1A1A1A]'
                 }`
               }
             >
@@ -92,18 +106,18 @@ export function StudentLayout() {
           ))}
         </nav>
 
-        <div className="pt-4 border-t border-gold/20 space-y-2.5">
-          <div className="rounded-2xl bg-cherry/60 border border-gold/25 px-3.5 py-2.5">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-gold truncate">
+        <div className="pt-4 border-t border-[#D7D4C5] space-y-2.5">
+          <div className="rounded-2xl bg-white border border-[#D7D4C5] px-3.5 py-2.5">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-[#6E46F4] truncate">
               {profile?.institute_name || 'Verified Institution'}
             </p>
-            <p className="text-sm font-extrabold text-vanilla truncate">{profile?.full_name}</p>
-            <p className="text-[11px] text-vanilla/70 truncate">{profile?.enrollment_number}</p>
+            <p className="text-sm font-bold text-[#1A1A1A] truncate">{profile?.full_name}</p>
+            <p className="text-[11px] text-[#66635A] truncate">{profile?.enrollment_number}</p>
           </div>
           <button
             type="button"
             onClick={handleLogout}
-            className="w-full flex items-center gap-2.5 rounded-full px-4 py-2.5 text-sm font-bold text-vanilla/85 border border-vanilla/20 hover:bg-cherry hover:text-vanilla transition-colors"
+            className="w-full flex items-center gap-2.5 rounded-full px-4 py-2 text-sm font-semibold text-[#5D5B54] hover:bg-[#F8E3E0] hover:text-[#872E26] transition-colors"
           >
             <LogOut className="w-4 h-4" />
             Sign out
@@ -113,14 +127,14 @@ export function StudentLayout() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 bg-vanilla/95 backdrop-blur-md border-b-[1.5px] border-bordeaux">
+        <header className="sticky top-0 z-30 bg-[#F2F1E8]/95 backdrop-blur-sm border-b border-[#D7D4C5]">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
             <div className="lg:hidden">
               <BrandLogo compact />
             </div>
-            <div className="hidden lg:flex items-center gap-2 min-w-0">
-              <span className="cw-tag bg-teal-soft text-teal-deep">Student Portal</span>
-              <p className="text-xs font-bold text-charcoal-light uppercase tracking-wider truncate">
+            <div className="hidden lg:flex items-center gap-2.5 min-w-0">
+              <span className="cw-tag bg-[#EDE8FE] text-[#4A28B8]">Student</span>
+              <p className="text-xs font-semibold text-[#5D5B54] truncate">
                 {profile?.institute_name || 'CAMPA WALK'}
               </p>
             </div>
@@ -134,14 +148,14 @@ export function StudentLayout() {
               >
                 <Bell className="w-4 h-4" />
                 {unreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] rounded-full bg-mutedred border border-bordeaux text-vanilla text-[10px] font-bold flex items-center justify-center px-1">
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] rounded-full bg-[#D05B50] text-white text-[10px] font-bold flex items-center justify-center px-1">
                     {unreadCount > 9 ? '9+' : unreadCount}
                   </span>
                 )}
               </button>
               <NavLink
                 to="/student/reports/new"
-                className="cw-pill-btn bg-mutedred text-vanilla hover:bg-cherry text-xs sm:text-sm px-4 py-2"
+                className="cw-pill-btn bg-[#1A1A1A] text-white hover:bg-[#D05B50] text-xs sm:text-sm px-4 py-2"
               >
                 Report Hazard
               </NavLink>
@@ -149,31 +163,31 @@ export function StudentLayout() {
           </div>
         </header>
 
-        <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-28 lg:pb-10">
+        <main ref={mainRef} className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-28 lg:pb-10">
           <Outlet context={{ refreshNotifications: loadNotifications, unreadCount }} />
         </main>
       </div>
 
-      {/* Mobile / Tablet Bottom Navigation Bar */}
+      {/* Floating White Pill Bottom Navigation Bar matching Phone 1 */}
       <nav
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-bordeaux text-vanilla border-t-[1.5px] border-bordeaux pb-safe"
+        className="lg:hidden fixed bottom-3 inset-x-3 z-30 bg-white border border-[#D7D4C5] rounded-full p-1.5 shadow-nb-md"
         aria-label="Mobile student navigation"
       >
-        <div className="grid grid-cols-4 gap-1 px-2 pt-2">
+        <div className="grid grid-cols-5 gap-1">
           {NAV_ITEMS.map(({ to, label, icon: Icon, end }) => (
             <NavLink
               key={to}
               to={to}
               end={end}
               className={({ isActive }) =>
-                `flex flex-col items-center justify-center gap-1 rounded-2xl py-2 text-[11px] font-bold border transition-all ${
+                `flex flex-col items-center justify-center gap-0.5 rounded-full py-2 text-[10px] font-bold transition-colors ${
                   isActive
-                    ? 'bg-gold text-bordeaux border-bordeaux shadow-[1.5px_1.5px_0px_#542126]'
-                    : 'text-vanilla/80 border-transparent hover:text-vanilla'
+                    ? 'bg-[#1A1A1A] text-white'
+                    : 'text-[#5D5B54] hover:text-[#1A1A1A]'
                 }`
               }
             >
-              <Icon className="w-5 h-5" />
+              <Icon className="w-4 h-4" />
               <span>{label}</span>
             </NavLink>
           ))}
@@ -190,6 +204,8 @@ export function StudentLayout() {
         onMarkRead={handleMarkRead}
         onMarkAllRead={handleMarkAllRead}
       />
+
+      <CampaVoiceAssistant />
     </div>
   );
 }

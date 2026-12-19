@@ -116,6 +116,11 @@ export const api = {
   getAssessment: (id) => request(`/routes/assessments/${encodeURIComponent(id)}`),
 
   // Student hazard reporting
+  inspectReportImage: (file) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request('/reports/inspect-image', { method: 'POST', body: fd, isFormData: true });
+  },
   uploadReportImage: (file) => {
     const fd = new FormData();
     fd.append('file', file);
@@ -147,6 +152,10 @@ export const api = {
       method: 'POST',
       body: payload,
     }),
+  deleteInstituteReport: (id) =>
+    request(`/institute/reports/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
   getInstituteAnalytics: () => request('/institute/analytics'),
   getSafetyMapHazards: (params = {}) => {
     const qs = new URLSearchParams();
@@ -168,4 +177,51 @@ export const api = {
   markAllNotificationsRead: () => request('/notifications/read-all', { method: 'POST' }),
   saveFcmToken: (token) =>
     request('/notifications/fcm-token', { method: 'POST', body: { token } }),
+
+  // Campus 360° Photo Spheres
+  getPanoramas: () => request('/panoramas'),
+  getInstitutePanoramas: () => request('/institute/panoramas'),
+  uploadPanoramaImage: (file) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request('/institute/panoramas/upload-image', {
+      method: 'POST',
+      body: fd,
+      isFormData: true,
+    });
+  },
+  createPanorama: (payload) =>
+    request('/institute/panoramas', { method: 'POST', body: payload }),
+  updatePanorama: (id, payload) =>
+    request(`/institute/panoramas/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: payload,
+    }),
+  deletePanorama: (id) =>
+    request(`/institute/panoramas/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  snapPanoramaPath: (payload) =>
+    request('/institute/panoramas/paths/snap', {
+      method: 'POST',
+      body: payload,
+    }),
+  savePanoramaPath: (payload) =>
+    request('/institute/panoramas/paths', {
+      method: 'PUT',
+      body: payload,
+    }),
+
+  // Hey Campa Voice Co-Pilot
+  getHomeLocation: () => request('/assistant/home'),
+  saveHomeLocation: (payload) =>
+    request('/assistant/home', {
+      method: 'PUT',
+      body: payload,
+    }),
+  queryAssistant: (payload) =>
+    request('/assistant/query', {
+      method: 'POST',
+      body: payload,
+    }),
 };

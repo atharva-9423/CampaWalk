@@ -7,6 +7,8 @@ import {
   Loader2,
   LocateFixed,
   MapPin,
+  ShieldAlert,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { LeafletMapView } from '../../components/LeafletMapView';
@@ -15,6 +17,7 @@ import { HAZARD_CATEGORIES } from '../../utils/constants';
 import { formatCoords } from '../../utils/formatters';
 import { requestFastLocation } from '../../utils/geolocation';
 import { compressHazardImage } from '../../utils/imageCompress';
+import { emitDataUpdated } from '../../hooks/useLiveRefresh';
 
 export function ReportHazardPage() {
   const navigate = useNavigate();
@@ -27,6 +30,9 @@ export function ReportHazardPage() {
 
   const [imageFile, setImageFile] = useState(null);
   const [imagePreview, setImagePreview] = useState('');
+  const [inspectingImage, setInspectingImage] = useState(false);
+  const [aiCheck, setAiCheck] = useState(null);
+  const [aiRejection, setAiRejection] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [uploadStage, setUploadStage] = useState('');
   const [error, setError] = useState('');
@@ -45,22 +51,35 @@ export function ReportHazardPage() {
 
   const handleFileChange = async (e) => {
     setError('');
+    setAiCheck(null);
+    setAiRejection(null);
     const file = e.target.files?.[0];
     if (!file) return;
     if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
       setError('Please select a JPEG, PNG, or WebP photograph.');
       return;
     }
-    if (file.size > 12 * 1024 * 1024) {
-      setError('Please choose a photograph smaller than 12 MB.');
-      return;
-    }
+
+    // IMPORTANT: Inspect the ORIGINAL untouched file BEFORE canvas compression strips EXIF/C2PA/PNG metadata!
+    setInspectingImage(true);
     try {
+      const inspection = await api.inspectReportImage(file);
+      if (inspection?.is_ai_detected) {
+        setAiRejection(inspection);
+        setImageFile(null);
+        setImagePreview('');
+        e.target.value = '';
+        return;
+      }
+      setAiCheck(inspection);
       const compressed = await compressHazardImage(file);
       setImageFile(compressed);
       setImagePreview(URL.createObjectURL(compressed));
     } catch (err) {
-      setError(err.message || 'Could not process the selected image.');
+      setError(err.message || 'Could not inspect or process the selected image.');
+      e.target.value = '';
+    } finally {
+      setInspectingImage(false);
     }
   };
 
@@ -68,6 +87,8 @@ export function ReportHazardPage() {
     if (imagePreview) URL.revokeObjectURL(imagePreview);
     setImageFile(null);
     setImagePreview('');
+    setAiCheck(null);
+    setAiRejection(null);
   };
 
   const handleSubmit = async (e) => {
@@ -107,6 +128,7 @@ export function ReportHazardPage() {
       });
 
       setCreatedReport(report);
+      emitDataUpdated();
     } catch (err) {
       setError(err.message || 'Failed to submit hazard report.');
     } finally {
@@ -119,7 +141,7 @@ export function ReportHazardPage() {
     return (
       <div className="max-w-xl mx-auto py-8 animate-cw-fade">
         <div className="cw-card-hero p-6 sm:p-8 text-center space-y-4">
-          <div className="w-16 h-16 rounded-2xl bg-sage border-[1.5px] border-bordeaux shadow-[3px_3px_0px_#291218] text-vanilla flex items-center justify-center mx-auto">
+          <div className="w-16 h-16 rounded-2xl bg-sage border border-greige shadow-nb text-vanilla flex items-center justify-center mx-auto">
             <CheckCircle2 className="w-8 h-8" />
           </div>
           <h1 className="text-2xl sm:text-3xl font-black text-vanilla">
@@ -128,7 +150,7 @@ export function ReportHazardPage() {
           <p className="text-sm text-vanilla/85 font-medium">
             Your report has been persisted and queued for authorized institutional review.
           </p>
-          <div className="inline-flex items-center rounded-full bg-gold text-bordeaux border-[1.5px] border-bordeaux px-5 py-2 text-sm font-black tracking-wide">
+          <div className="inline-flex items-center rounded-full bg-gold text-bordeaux border border-greige px-5 py-2 text-sm font-black tracking-wide">
             {createdReport.reportId}
           </div>
           <div className="pt-3 flex flex-col sm:flex-row gap-3 justify-center">
@@ -246,31 +268,88 @@ export function ReportHazardPage() {
           </div>
 
           <div>
-            <label className="cw-label">Photograph (optional, JPEG/PNG/WebP)</label>
-            {imagePreview ? (
-              <div className="relative rounded-2xl overflow-hidden border-[1.5px] border-bordeaux shadow-nb-sm">
-                <img
-                  src={imagePreview}
-                  alt="Selected hazard preview"
-                  className="w-full h-44 object-cover"
-                />
-                <button
-                  type="button"
-                  onClick={clearImage}
-                  className="absolute top-2.5 right-2.5 w-8 h-8 rounded-full bg-bordeaux text-vanilla border border-vanilla flex items-center justify-center"
-                  aria-label="Remove photograph"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+            <label className="cw-label">Photograph (optional, JPEG/PNG/WebP · AI Check Active)</label>
+            {inspectingImage && (
+              <div className="rounded-2xl border border-greige bg-teal-soft px-4 py-4 flex items-center gap-3 text-xs font-bold text-teal-deep">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                Inspecting original image metadata &amp; AI footprints...
               </div>
-            ) : (
+            )}
+
+            {aiRejection && (
+              <div
+                className="mb-3 rounded-2xl border-[1.5px] border-mutedred bg-mutedred-soft p-4 space-y-2"
+                role="alert"
+              >
+                <div className="flex items-center gap-2 text-mutedred-deep font-black text-sm">
+                  <ShieldAlert className="w-5 h-5 shrink-0" />
+                  AI-Generated Image Rejected
+                </div>
+                <p className="text-xs font-semibold text-bordeaux">
+                  This image was automatically rejected before upload (risk score:{' '}
+                  {Math.round((aiRejection.risk_score || 0) * 100)}%). Please upload a genuine
+                  real-world road photograph.
+                </p>
+                {aiRejection.signals?.length > 0 && (
+                  <ul className="list-disc pl-5 text-[11px] font-medium text-mutedred-deep space-y-0.5">
+                    {aiRejection.signals.map((sig, i) => (
+                      <li key={i}>{sig}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {!inspectingImage && imagePreview ? (
+              <div className="space-y-2">
+                <div className="relative rounded-2xl overflow-hidden border border-greige shadow-nb-sm">
+                  <img
+                    src={imagePreview}
+                    alt="Selected hazard preview"
+                    className="w-full h-44 object-cover"
+                  />
+                  <button
+                    type="button"
+                    onClick={clearImage}
+                    className="absolute top-2.5 right-2.5 w-8 h-8 rounded-full bg-bordeaux text-vanilla border border-vanilla flex items-center justify-center"
+                    aria-label="Remove photograph"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                {aiCheck && (
+                  <div
+                    className={`rounded-xl border px-3 py-2 flex items-start gap-2 text-[11px] font-bold ${
+                      aiCheck.verdict === 'NO_CAMERA_METADATA_WARNING'
+                        ? 'border-gold-deep bg-gold-soft text-bordeaux'
+                        : 'border-sage bg-sage-soft text-sage-deep'
+                    }`}
+                  >
+                    {aiCheck.verdict === 'NO_CAMERA_METADATA_WARNING' ? (
+                      <ShieldAlert className="w-4 h-4 text-gold-deep shrink-0 mt-0.5" />
+                    ) : (
+                      <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
+                    )}
+                    <span>
+                      {aiCheck.neural_ai_probability != null
+                        ? aiCheck.verdict === 'NO_CAMERA_METADATA_WARNING'
+                          ? `Uncertain AI scan (${Math.round(aiCheck.neural_ai_probability * 100)}% AI probability) — please inspect manually.`
+                          : `Neural AI check passed (${Math.round(aiCheck.neural_ai_probability * 100)}% AI probability · ${aiCheck.neural_model?.split('/').pop() || 'local model'}).`
+                        : aiCheck.verdict === 'NO_CAMERA_METADATA_WARNING'
+                          ? 'No AI metadata found, and camera EXIF is missing.'
+                          : 'Camera EXIF verified and no AI footprints detected.'}
+                    </span>
+                  </div>
+                )}
+              </div>
+            ) : !inspectingImage ? (
               <label className="flex flex-col items-center justify-center gap-2 rounded-2xl border-[1.5px] border-dashed border-bordeaux bg-oat-light hover:bg-gold-soft transition-colors py-6 px-4 cursor-pointer text-center">
                 <Camera className="w-6 h-6 text-cherry" />
                 <span className="text-sm font-extrabold text-bordeaux">
                   Tap to attach a photograph
                 </span>
                 <span className="text-xs font-medium text-charcoal-light">
-                  Compressed automatically before secure Cloud Firestore storage
+                  Original metadata is scanned for AI footprints before compression &amp; upload
                 </span>
                 <input
                   type="file"
@@ -279,12 +358,12 @@ export function ReportHazardPage() {
                   className="sr-only"
                 />
               </label>
-            )}
+            ) : null}
           </div>
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || inspectingImage}
             className="cw-pill-btn w-full bg-mutedred text-vanilla hover:bg-cherry py-3"
           >
             {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
@@ -324,7 +403,7 @@ export function ReportHazardPage() {
             className="h-[320px] sm:h-[380px]"
           />
 
-          <div className="rounded-2xl bg-oat-light border border-bordeaux/50 px-4 py-2.5 flex items-center justify-between text-xs">
+          <div className="rounded-2xl bg-oat-light border border-greige/50 px-4 py-2.5 flex items-center justify-between text-xs">
             <span className="font-bold text-greige-dark">Selected coordinates</span>
             <span className="font-extrabold text-bordeaux">
               {coords ? formatCoords(coords.lat, coords.lng) : 'Not set'}

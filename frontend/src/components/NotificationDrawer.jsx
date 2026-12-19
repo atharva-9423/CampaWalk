@@ -60,7 +60,7 @@ export function NotificationDrawer({
             key={n.notificationId}
             type="button"
             onClick={() => !n.readStatus && onMarkRead(n.notificationId)}
-            className={`w-full text-left rounded-[1.25rem] p-4 transition-all border-[1.5px] border-bordeaux shadow-nb-sm ${
+            className={`w-full text-left rounded-[1.25rem] p-4 transition-all border border-greige shadow-nb-sm ${
               n.readStatus
                 ? 'bg-vanilla-light text-charcoal'
                 : 'bg-teal-soft text-bordeaux'
@@ -69,7 +69,7 @@ export function NotificationDrawer({
             <div className="flex items-start justify-between gap-2">
               <p className="font-extrabold text-sm">{n.title}</p>
               {!n.readStatus && (
-                <span className="w-2.5 h-2.5 rounded-full bg-mutedred border border-bordeaux shrink-0 mt-1" aria-label="Unread" />
+                <span className="w-2.5 h-2.5 rounded-full bg-mutedred border border-greige shrink-0 mt-1" aria-label="Unread" />
               )}
             </div>
             <p className="text-sm mt-1 text-charcoal-light leading-relaxed">{n.message}</p>

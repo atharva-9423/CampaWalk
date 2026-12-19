@@ -13,28 +13,33 @@ import {
 } from 'recharts';
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateViews';
 import { api } from '../../services/api';
+import { useLiveRefresh } from '../../hooks/useLiveRefresh';
 
 export function RiskAnalyticsPage() {
   const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const loadAnalytics = useCallback(async () => {
-    setLoading(true);
-    setError('');
+  const loadAnalytics = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
     try {
       const res = await api.getInstituteAnalytics();
       setAnalytics(res);
     } catch (err) {
-      setError(err.message || 'Unable to compute institutional risk analytics.');
+      if (!silent) setError(err.message || 'Unable to compute institutional risk analytics.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     loadAnalytics();
   }, [loadAnalytics]);
+
+  useLiveRefresh(() => loadAnalytics({ silent: true }), { intervalMs: 10000 });
 
   if (loading) return <LoadingState message="Computing analytics from database records..." />;
   if (error) return <ErrorState message={error} onRetry={loadAnalytics} />;
@@ -151,7 +156,7 @@ export function RiskAnalyticsPage() {
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse min-w-[540px]">
             <thead>
-              <tr className="border-b-[1.5px] border-bordeaux text-[11px] font-extrabold uppercase tracking-wider text-cherry">
+              <tr className="border-b border-greige text-[11px] font-extrabold uppercase tracking-wider text-cherry">
                 <th className="py-2.5 pr-4">Corridor Grid</th>
                 <th className="py-2.5 pr-4">Center Coordinates</th>
                 <th className="py-2.5 pr-4">Dominant Category</th>

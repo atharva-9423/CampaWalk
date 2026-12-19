@@ -114,7 +114,7 @@ export function InstituteSettingsPage() {
           ].map((svc) => (
             <div
               key={svc.name}
-              className="rounded-2xl bg-oat-light border-[1.5px] border-bordeaux shadow-nb-sm p-4 space-y-2"
+              className="rounded-2xl bg-oat-light border border-greige shadow-nb-sm p-4 space-y-2"
             >
               <p className="text-xs font-extrabold text-bordeaux">{svc.name}</p>
               <span

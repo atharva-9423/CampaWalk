@@ -2,6 +2,7 @@ import base64
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.firebase import (
@@ -14,7 +15,7 @@ from app.utils.geo import utc_now_iso
 _repo_lock = threading.Lock()
 _repo_cache: Dict[str, Tuple[float, Any]] = {}
 _INSTITUTES_TTL = 120.0
-_REPORTS_TTL = 20.0
+_REPORTS_TTL = 5.0
 
 
 def _cache_get(key: str) -> Any:
@@ -258,6 +259,162 @@ class FirebaseRepository:
             for record in raw.values()
             if isinstance(record, dict) and record.get("instituteId") == institute_id
         ]
+
+    def delete_report(self, report_id: str) -> int:
+        """Permanently delete a hazard report and linked issueManagement entries from RTDB."""
+        db = require_firebase_db()
+        db.reference(f"hazardReports/{report_id}").delete()
+        deleted_issues = 0
+        raw_issues = db.reference("issueManagement").get() or {}
+        if isinstance(raw_issues, dict):
+            for issue_id, record in raw_issues.items():
+                if isinstance(record, dict) and record.get("reportId") == report_id:
+                    db.reference(f"issueManagement/{issue_id}").delete()
+                    deleted_issues += 1
+        _cache_invalidate("hazardReports:all")
+        return deleted_issues
+
+    def delete_hazard_image_firestore(self, image_id: str) -> bool:
+        """Delete a Firestore-backed hazard photograph document if it exists."""
+        client = require_firebase_firestore()
+        doc_ref = client.collection("hazardImages").document(image_id)
+        if not doc_ref.get().exists:
+            return False
+        doc_ref.delete()
+        return True
+
+    # ------------------------------------------------------------------
+    # 360° Campus Photo Spheres (RTDB metadata + chunked Firestore bytes)
+    # ------------------------------------------------------------------
+    def save_panorama_chunks(
+        self,
+        image_id: str,
+        institute_id: str,
+        raw_bytes: bytes,
+        content_type: str,
+        chunk_size_bytes: int = 600 * 1024,
+    ) -> int:
+        """Store an original full-resolution 360° photo sphere across <=600 KB raw Firestore chunks.
+
+        Commits in safe batches of 8 chunks (~6.4 MB base64/batch) to stay safely under
+        Firestore's 10 MiB write-request limit even for 20-30 MB original panoramas.
+        """
+        client = require_firebase_firestore()
+        total_chunks = max(1, (len(raw_bytes) + chunk_size_bytes - 1) // chunk_size_bytes)
+        batch_size = 8
+        for start in range(0, total_chunks, batch_size):
+            batch = client.batch()
+            for idx in range(start, min(total_chunks, start + batch_size)):
+                piece = raw_bytes[idx * chunk_size_bytes : (idx + 1) * chunk_size_bytes]
+                encoded = base64.b64encode(piece).decode("ascii")
+                doc_ref = client.collection("panoramaChunks").document(f"{image_id}__{idx}")
+                batch.set(
+                    doc_ref,
+                    {
+                        "imageId": image_id,
+                        "instituteId": institute_id,
+                        "index": idx,
+                        "totalChunks": total_chunks,
+                        "contentType": content_type,
+                        "dataBase64": encoded,
+                    },
+                )
+            batch.commit()
+        return total_chunks
+
+    def load_panorama_bytes(self, image_id: str, chunk_count: int) -> Optional[bytes]:
+        client = require_firebase_firestore()
+        col = client.collection("panoramaChunks")
+
+        def _fetch(idx: int) -> Optional[bytes]:
+            snap = col.document(f"{image_id}__{idx}").get()
+            if not snap.exists:
+                return None
+            doc = snap.to_dict() or {}
+            return base64.b64decode(doc["dataBase64"])
+
+        if chunk_count <= 1:
+            return _fetch(0)
+
+        with ThreadPoolExecutor(max_workers=min(8, chunk_count)) as pool:
+            parts = list(pool.map(_fetch, range(chunk_count)))
+        if any(p is None for p in parts):
+            return None
+        return b"".join(parts)  # type: ignore[arg-type]
+
+    def delete_panorama_chunks(self, image_id: str, chunk_count: int) -> int:
+        client = require_firebase_firestore()
+        batch_size = 20
+        for start in range(0, chunk_count, batch_size):
+            batch = client.batch()
+            for idx in range(start, min(chunk_count, start + batch_size)):
+                batch.delete(client.collection("panoramaChunks").document(f"{image_id}__{idx}"))
+            batch.commit()
+        return chunk_count
+
+    def list_panoramas_by_institute(self, institute_id: str) -> List[Dict[str, Any]]:
+        db = require_firebase_db()
+        raw = db.reference(f"panoramas/{institute_id}").get() or {}
+        items = [v for v in raw.values() if isinstance(v, dict)]
+        items.sort(key=lambda x: x.get("createdAt") or "", reverse=True)
+        return items
+
+    def get_panorama(self, institute_id: str, pano_id: str) -> Optional[Dict[str, Any]]:
+        db = require_firebase_db()
+        record = db.reference(f"panoramas/{institute_id}/{pano_id}").get()
+        return record if isinstance(record, dict) else None
+
+    def create_panorama(self, institute_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        db = require_firebase_db()
+        pano_id = payload["panoId"]
+        db.reference(f"panoramas/{institute_id}/{pano_id}").set(payload)
+        return payload
+
+    def update_panorama(self, institute_id: str, pano_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
+        db = require_firebase_db()
+        updates["updatedAt"] = utc_now_iso()
+        db.reference(f"panoramas/{institute_id}/{pano_id}").update(updates)
+        return self.get_panorama(institute_id, pano_id) or {}
+
+    def delete_panorama(self, institute_id: str, pano_id: str) -> None:
+        db = require_firebase_db()
+        db.reference(f"panoramas/{institute_id}/{pano_id}").delete()
+        # Clean dangling links & exact 360° path hotspots in neighboring nodes
+        all_nodes = self.list_panoramas_by_institute(institute_id)
+        for node in all_nodes:
+            node_updates: Dict[str, Any] = {}
+            links = node.get("connectedTo") or []
+            if pano_id in links:
+                node_updates["connectedTo"] = [pid for pid in links if pid != pano_id]
+            hotspots = node.get("hotspots") or []
+            if hotspots:
+                cleaned_hs = [h for h in hotspots if isinstance(h, dict) and h.get("targetPanoId") != pano_id]
+                if len(cleaned_hs) != len(hotspots):
+                    node_updates["hotspots"] = cleaned_hs
+            if node_updates:
+                db.reference(f"panoramas/{institute_id}/{node['panoId']}").update(node_updates)
+        # Clean any stored 2D path geometry referencing this panorama
+        paths = self.list_panorama_paths(institute_id)
+        for edge in paths:
+            if edge.get("fromPanoId") == pano_id or edge.get("toPanoId") == pano_id:
+                edge_key = edge.get("edgeKey")
+                if edge_key:
+                    db.reference(f"panoramaPaths/{institute_id}/{edge_key}").delete()
+
+    def list_panorama_paths(self, institute_id: str) -> List[Dict[str, Any]]:
+        db = require_firebase_db()
+        raw = db.reference(f"panoramaPaths/{institute_id}").get() or {}
+        return [v for v in raw.values() if isinstance(v, dict)]
+
+    def save_panorama_path(self, institute_id: str, edge: Dict[str, Any]) -> Dict[str, Any]:
+        db = require_firebase_db()
+        edge_key = edge["edgeKey"]
+        db.reference(f"panoramaPaths/{institute_id}/{edge_key}").set(edge)
+        return edge
+
+    def delete_panorama_path(self, institute_id: str, edge_key: str) -> None:
+        db = require_firebase_db()
+        db.reference(f"panoramaPaths/{institute_id}/{edge_key}").delete()
 
     # ------------------------------------------------------------------
     # Route Assessments

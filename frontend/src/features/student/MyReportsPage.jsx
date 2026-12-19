@@ -7,6 +7,7 @@ import { AuthImage } from '../../components/AuthImage';
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateViews';
 import { api } from '../../services/api';
 import { formatCoords, formatDateTime, formatShortDate } from '../../utils/formatters';
+import { useLiveRefresh } from '../../hooks/useLiveRefresh';
 
 export function MyReportsPage() {
   const [reports, setReports] = useState([]);
@@ -14,22 +15,30 @@ export function MyReportsPage() {
   const [error, setError] = useState('');
   const [selected, setSelected] = useState(null);
 
-  const loadReports = useCallback(async () => {
-    setLoading(true);
-    setError('');
+  const loadReports = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
     try {
       const res = await api.getMyReports();
-      setReports(res.reports || []);
+      const list = res.reports || [];
+      setReports(list);
+      setSelected((prev) =>
+        prev ? list.find((item) => item.reportId === prev.reportId) || null : null
+      );
     } catch (err) {
-      setError(err.message || 'Unable to load your submitted reports.');
+      if (!silent) setError(err.message || 'Unable to load your submitted reports.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     loadReports();
   }, [loadReports]);
+
+  useLiveRefresh(() => loadReports({ silent: true }), { intervalMs: 8000 });
 
   return (
     <div className="space-y-5 animate-cw-fade">
@@ -76,7 +85,7 @@ export function MyReportsPage() {
               key={report.reportId}
               type="button"
               onClick={() => setSelected(report)}
-              className="cw-card p-5 text-left transition-all hover:bg-gold-soft hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-nb-md space-y-3"
+              className="cw-card p-5 text-left transition-all hover:bg-gold-soft hover:shadow-nb-md space-y-3"
             >
               <div className="flex items-start justify-between gap-3">
                 <div>
@@ -94,7 +103,7 @@ export function MyReportsPage() {
                 {report.description}
               </p>
 
-              <div className="pt-2 border-t border-bordeaux/20 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-greige-dark">
+              <div className="pt-2 border-t border-greige-light flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-greige-dark">
                 <span className="inline-flex items-center gap-1 truncate max-w-[65%]">
                   <MapPin className="w-3.5 h-3.5 shrink-0 text-cherry" />
                   {report.locationLabel || formatCoords(report.latitude, report.longitude)}
@@ -119,7 +128,7 @@ export function MyReportsPage() {
       >
         {selected && (
           <>
-            <div className="rounded-[1.25rem] bg-vanilla-light border-[1.5px] border-bordeaux shadow-nb-sm p-4 space-y-2">
+            <div className="rounded-[1.25rem] bg-vanilla-light border border-greige shadow-nb-sm p-4 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="cw-label mb-0">Current Status</span>
                 <StatusBadge status={selected.status} />
@@ -131,18 +140,18 @@ export function MyReportsPage() {
             </div>
 
             {selected.imageUrl && (
-              <div className="rounded-[1.25rem] overflow-hidden bg-vanilla-light border-[1.5px] border-bordeaux p-2">
+              <div className="rounded-[1.25rem] overflow-hidden bg-vanilla-light border border-greige p-2">
                 <AuthImage
                   src={selected.imageUrl}
                   alt="Submitted hazard photograph"
-                  className="w-full max-h-64 object-cover rounded-xl"
+                  className="w-full max-h-72 object-contain rounded-xl bg-oat-light"
                 />
               </div>
             )}
 
             {(selected.adminNotes || selected.rejectionReason || selected.resolutionDescription) && (
               <div
-                className={`rounded-[1.25rem] border-[1.5px] border-bordeaux shadow-nb-sm p-4 space-y-2 ${
+                className={`rounded-[1.25rem] border border-greige shadow-nb-sm p-4 space-y-2 ${
                   selected.status === 'REJECTED'
                     ? 'bg-mutedred text-vanilla'
                     : 'bg-bordeaux text-vanilla'
@@ -162,7 +171,7 @@ export function MyReportsPage() {
             )}
 
             {selected.statusHistory?.length > 0 && (
-              <div className="rounded-[1.25rem] bg-vanilla-light border-[1.5px] border-bordeaux shadow-nb-sm p-4 space-y-3">
+              <div className="rounded-[1.25rem] bg-vanilla-light border border-greige shadow-nb-sm p-4 space-y-3">
                 <h3 className="cw-label mb-0">Status Timeline</h3>
                 <ol className="space-y-3">
                   {selected.statusHistory.map((entry, idx) => (

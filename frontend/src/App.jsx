@@ -13,9 +13,12 @@ import { ExploreRoutesPage } from './features/student/ExploreRoutesPage';
 import { ReportHazardPage } from './features/student/ReportHazardPage';
 import { MyReportsPage } from './features/student/MyReportsPage';
 import { StudentProfilePage } from './features/student/StudentProfilePage';
+import { Campus360Page } from './features/student/Campus360Page';
 
 import { InstituteOverviewPage } from './features/institute/InstituteOverviewPage';
 import { SafetyMapPage } from './features/institute/SafetyMapPage';
+import { Campus360AdminPage } from './features/institute/Campus360AdminPage';
+import { Campus360EditorPage } from './features/institute/Campus360EditorPage';
 import { HazardReportsPage } from './features/institute/HazardReportsPage';
 import { RiskAnalyticsPage } from './features/institute/RiskAnalyticsPage';
 import { IssueManagementPage } from './features/institute/IssueManagementPage';
@@ -43,6 +46,7 @@ export function App() {
           >
             <Route index element={<StudentHomePage />} />
             <Route path="explore" element={<ExploreRoutesPage />} />
+            <Route path="360" element={<Campus360Page />} />
             <Route path="reports" element={<MyReportsPage />} />
             <Route path="reports/new" element={<ReportHazardPage />} />
             <Route path="profile" element={<StudentProfilePage />} />
@@ -59,6 +63,9 @@ export function App() {
           >
             <Route index element={<InstituteOverviewPage />} />
             <Route path="map" element={<SafetyMapPage />} />
+            <Route path="360" element={<Campus360AdminPage />} />
+            <Route path="360/editor" element={<Campus360EditorPage />} />
+            <Route path="360/editor/:panoId" element={<Campus360EditorPage />} />
             <Route path="reports" element={<HazardReportsPage />} />
             <Route path="analytics" element={<RiskAnalyticsPage />} />
             <Route path="issues" element={<IssueManagementPage />} />

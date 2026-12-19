@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Loader2, MapPin, Search, ShieldAlert } from 'lucide-react';
+import { Loader2, MapPin, Search, ShieldAlert, Trash2 } from 'lucide-react';
 import { LeafletMapView } from '../../components/LeafletMapView';
 import { SheetModal } from '../../components/SheetModal';
 import { StatusBadge } from '../../components/StatusBadge';
@@ -8,6 +8,7 @@ import { EmptyState, ErrorState, LoadingState } from '../../components/StateView
 import { api } from '../../services/api';
 import { HAZARD_CATEGORIES, REPORT_STATUS_META } from '../../utils/constants';
 import { formatCoords, formatDateTime, formatShortDate } from '../../utils/formatters';
+import { emitDataUpdated, useLiveRefresh } from '../../hooks/useLiveRefresh';
 
 export function HazardReportsPage() {
   const [reports, setReports] = useState([]);
@@ -33,9 +34,11 @@ export function HazardReportsPage() {
   const [department, setDepartment] = useState('');
   const [actionNotes, setActionNotes] = useState('');
 
-  const loadReports = useCallback(async () => {
-    setLoading(true);
-    setError('');
+  const loadReports = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
     try {
       const res = await api.getInstituteReports({
         search: search || undefined,
@@ -44,17 +47,23 @@ export function HazardReportsPage() {
         date_from: dateFrom || undefined,
         date_to: dateTo || undefined,
       });
-      setReports(res.reports || []);
+      const list = res.reports || [];
+      setReports(list);
+      setSelected((prev) =>
+        prev ? list.find((item) => item.reportId === prev.reportId) || null : null
+      );
     } catch (err) {
-      setError(err.message || 'Could not load institutional hazard reports.');
+      if (!silent) setError(err.message || 'Could not load institutional hazard reports.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [search, category, statusFilter, dateFrom, dateTo]);
 
   useEffect(() => {
     loadReports();
   }, [loadReports]);
+
+  useLiveRefresh(() => loadReports({ silent: true }), { intervalMs: 8000 });
 
   const openReport = (report) => {
     setSelected(report);
@@ -77,14 +86,16 @@ export function HazardReportsPage() {
     try {
       const updated = await api.updateReportStatus(selected.reportId, {
         status: targetStatus,
-        admin_notes: adminNotes || undefined,
-        rejection_reason: targetStatus === 'REJECTED' ? rejectionReason : undefined,
-        duplicate_of_report_id: duplicateOf || undefined,
-        resolution_description: targetStatus === 'RESOLVED' ? resolutionDescription : undefined,
+        admin_notes: adminNotes.trim() || undefined,
+        rejection_reason: targetStatus === 'REJECTED' ? rejectionReason.trim() || undefined : undefined,
+        duplicate_of_report_id: duplicateOf.trim() || undefined,
+        resolution_description:
+          targetStatus === 'RESOLVED' ? resolutionDescription.trim() || undefined : undefined,
       });
       setSelected(updated);
       setActionSuccess(`Report status updated to ${targetStatus.replace(/_/g, ' ')}.`);
-      loadReports();
+      loadReports({ silent: true });
+      emitDataUpdated();
     } catch (err) {
       setActionError(err.message);
     } finally {
@@ -106,9 +117,37 @@ export function HazardReportsPage() {
       });
       setSelected(updated);
       setActionSuccess('Issue assigned and student notified.');
-      loadReports();
+      loadReports({ silent: true });
+      emitDataUpdated();
     } catch (err) {
       setActionError(err.message);
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleDeleteReport = async (reportId) => {
+    const confirmed = window.confirm(
+      `Permanently delete report ${reportId} from the database? This removes the hazard, linked issue records, and uploaded photograph.`
+    );
+    if (!confirmed) return;
+
+    setActionLoading(true);
+    setActionError('');
+    try {
+      await api.deleteInstituteReport(reportId);
+      if (selected?.reportId === reportId) {
+        setSelected(null);
+      }
+      setReports((prev) => prev.filter((r) => r.reportId !== reportId));
+      loadReports({ silent: true });
+      emitDataUpdated();
+    } catch (err) {
+      if (selected?.reportId === reportId) {
+        setActionError(err.message || 'Failed to delete report.');
+      } else {
+        setError(err.message || 'Failed to delete report.');
+      }
     } finally {
       setActionLoading(false);
     }
@@ -193,7 +232,7 @@ export function HazardReportsPage() {
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse min-w-[740px]">
               <thead>
-                <tr className="bg-oat border-b-[1.5px] border-bordeaux text-[11px] font-extrabold uppercase tracking-wider text-cherry">
+                <tr className="bg-oat border-b border-greige text-[11px] font-extrabold uppercase tracking-wider text-cherry">
                   <th className="py-3 px-4">ID</th>
                   <th className="py-3 px-4">Category</th>
                   <th className="py-3 px-4">Location</th>
@@ -220,14 +259,26 @@ export function HazardReportsPage() {
                     <td className="py-3.5 px-4">
                       <StatusBadge status={r.status} />
                     </td>
-                    <td className="py-3.5 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => openReport(r)}
-                        className="cw-pill-btn bg-cherry text-vanilla hover:bg-bordeaux py-1.5 px-4 text-xs"
-                      >
-                        Review
-                      </button>
+                    <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openReport(r)}
+                          className="cw-pill-btn bg-cherry text-vanilla hover:bg-bordeaux py-1.5 px-4 text-xs"
+                        >
+                          Review
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionLoading}
+                          onClick={() => handleDeleteReport(r.reportId)}
+                          className="cw-icon-btn w-8 h-8 bg-mutedred-soft text-mutedred-deep hover:bg-mutedred hover:text-vanilla"
+                          title={`Delete ${r.reportId} from database`}
+                          aria-label={`Delete report ${r.reportId}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -252,17 +303,17 @@ export function HazardReportsPage() {
         {selected && (
           <>
             {actionError && (
-              <div className="rounded-2xl bg-mutedred border-[1.5px] border-bordeaux text-vanilla px-4 py-3 text-xs font-bold">
+              <div className="rounded-2xl bg-mutedred border border-greige text-vanilla px-4 py-3 text-xs font-bold">
                 {actionError}
               </div>
             )}
             {actionSuccess && (
-              <div className="rounded-2xl bg-sage border-[1.5px] border-bordeaux text-vanilla px-4 py-3 text-xs font-bold">
+              <div className="rounded-2xl bg-sage border border-greige text-vanilla px-4 py-3 text-xs font-bold">
                 {actionSuccess}
               </div>
             )}
 
-            <div className="rounded-[1.25rem] bg-vanilla-light border-[1.5px] border-bordeaux shadow-nb-sm p-4 space-y-2">
+            <div className="rounded-[1.25rem] bg-vanilla-light border border-greige shadow-nb-sm p-4 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="cw-label mb-0">Status</span>
                 <StatusBadge status={selected.status} />
@@ -275,11 +326,11 @@ export function HazardReportsPage() {
             </div>
 
             {selected.imageUrl && (
-              <div className="rounded-[1.25rem] bg-vanilla-light border-[1.5px] border-bordeaux p-2 overflow-hidden">
+              <div className="rounded-[1.25rem] bg-vanilla-light border border-greige p-2 overflow-hidden">
                 <AuthImage
                   src={selected.imageUrl}
                   alt="Submitted hazard photo"
-                  className="w-full max-h-60 object-cover rounded-xl"
+                  className="w-full max-h-72 object-contain rounded-xl bg-oat-light"
                 />
               </div>
             )}
@@ -287,7 +338,7 @@ export function HazardReportsPage() {
             <LeafletMapView hazards={[selected]} className="h-44" />
 
             {selected.status !== 'RESOLVED' && selected.status !== 'REJECTED' && (
-              <div className="rounded-[1.25rem] bg-vanilla-light border-[1.5px] border-bordeaux shadow-nb-sm p-4 space-y-3">
+              <div className="rounded-[1.25rem] bg-vanilla-light border border-greige shadow-nb-sm p-4 space-y-3">
                 <h3 className="cw-label mb-0">Verification &amp; Status Controls</h3>
                 <textarea
                   rows={2}
@@ -335,16 +386,25 @@ export function HazardReportsPage() {
                       value={rejectionReason}
                       onChange={(e) => setRejectionReason(e.target.value)}
                       className="cw-input text-xs"
-                      placeholder="Required rejection reason if rejecting report"
+                      placeholder="Rejection reason (optional — e.g., duplicate, blurry, invalid)"
                     />
-                    <button
-                      type="button"
-                      disabled={actionLoading}
-                      onClick={() => applyStatusUpdate('REJECTED')}
-                      className="cw-pill-btn bg-mutedred text-vanilla py-2 px-4 text-xs"
-                    >
-                      Reject Report
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={actionLoading}
+                        onClick={() => applyStatusUpdate('REJECTED')}
+                        className="cw-pill-btn bg-mutedred text-white hover:bg-bordeaux py-2 px-4 text-xs"
+                      >
+                        {actionLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        Reject Report
+                      </button>
+                      {actionError && (
+                        <span className="text-xs font-bold text-mutedred-deep">{actionError}</span>
+                      )}
+                      {actionSuccess && (
+                        <span className="text-xs font-bold text-sage-deep">{actionSuccess}</span>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
@@ -353,7 +413,7 @@ export function HazardReportsPage() {
             {(selected.status === 'VERIFIED' || selected.status === 'ACTION_ASSIGNED') && (
               <form
                 onSubmit={handleAssignIssue}
-                className="rounded-[1.25rem] bg-vanilla-light border-[1.5px] border-bordeaux shadow-nb-sm p-4 space-y-3"
+                className="rounded-[1.25rem] bg-vanilla-light border border-greige shadow-nb-sm p-4 space-y-3"
               >
                 <h3 className="cw-label mb-0">Assign Remedial Action</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -392,7 +452,7 @@ export function HazardReportsPage() {
             )}
 
             {(selected.status === 'VERIFIED' || selected.status === 'ACTION_ASSIGNED') && (
-              <div className="rounded-[1.25rem] bg-vanilla-light border-[1.5px] border-bordeaux shadow-nb-sm p-4 space-y-2.5">
+              <div className="rounded-[1.25rem] bg-vanilla-light border border-greige shadow-nb-sm p-4 space-y-2.5">
                 <h3 className="cw-label mb-0">Confirm Authorized Resolution</h3>
                 <textarea
                   rows={2}
@@ -413,7 +473,7 @@ export function HazardReportsPage() {
             )}
 
             {selected.statusHistory?.length > 0 && (
-              <div className="rounded-[1.25rem] bg-vanilla-light border-[1.5px] border-bordeaux shadow-nb-sm p-4 space-y-2.5">
+              <div className="rounded-[1.25rem] bg-vanilla-light border border-greige shadow-nb-sm p-4 space-y-2.5">
                 <h3 className="cw-label mb-0">Audit History</h3>
                 <ol className="space-y-2">
                   {selected.statusHistory.map((h, i) => (
@@ -430,6 +490,24 @@ export function HazardReportsPage() {
                 </ol>
               </div>
             )}
+
+            <div className="rounded-[1.25rem] bg-mutedred-soft border-[1.5px] border-mutedred p-4 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-black text-mutedred-deep">Permanent Deletion</p>
+                <p className="text-[11px] font-medium text-bordeaux">
+                  Removes this report, linked issue, and photo from Firebase.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => handleDeleteReport(selected.reportId)}
+                className="cw-pill-btn bg-mutedred text-vanilla hover:bg-bordeaux py-2 px-4 text-xs shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete
+              </button>
+            </div>
           </>
         )}
       </SheetModal>

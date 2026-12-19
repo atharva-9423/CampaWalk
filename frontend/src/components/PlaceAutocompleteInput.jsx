@@ -166,7 +166,7 @@ export function PlaceAutocompleteInput({
       {open && (
         <ul
           role="listbox"
-          className="absolute left-0 right-0 top-[calc(100%+6px)] z-40 rounded-2xl bg-vanilla-light border-[1.5px] border-bordeaux shadow-nb-md divide-y divide-oat overflow-hidden max-h-64 overflow-y-auto"
+          className="absolute left-0 right-0 top-[calc(100%+6px)] z-40 rounded-2xl bg-vanilla-light border border-greige shadow-nb-md divide-y divide-oat overflow-hidden max-h-64 overflow-y-auto"
         >
           {suggestions.length === 0 ? (
             <li className="px-4 py-3 text-xs font-semibold text-greige-dark">

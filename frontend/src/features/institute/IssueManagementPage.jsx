@@ -5,28 +5,33 @@ import { EmptyState, ErrorState, LoadingState } from '../../components/StateView
 import { api } from '../../services/api';
 import { REPORT_STATUS_META, WORKFLOW_STATUS_ORDER } from '../../utils/constants';
 import { formatShortDate } from '../../utils/formatters';
+import { useLiveRefresh } from '../../hooks/useLiveRefresh';
 
 export function IssueManagementPage() {
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const loadIssues = useCallback(async () => {
-    setLoading(true);
-    setError('');
+  const loadIssues = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
     try {
       const res = await api.getInstituteReports();
       setReports(res.reports || []);
     } catch (err) {
-      setError(err.message || 'Unable to load issue workflow records.');
+      if (!silent) setError(err.message || 'Unable to load issue workflow records.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     loadIssues();
   }, [loadIssues]);
+
+  useLiveRefresh(() => loadIssues({ silent: true }), { intervalMs: 8000 });
 
   if (loading) return <LoadingState message="Loading issue management workflow..." />;
   if (error) return <ErrorState message={error} onRetry={loadIssues} />;
@@ -68,13 +73,13 @@ export function IssueManagementPage() {
               return (
                 <div
                   key={statusKey}
-                  className={`rounded-[1.5rem] border-[1.5px] border-bordeaux shadow-nb p-3.5 space-y-3 min-h-[210px] ${meta.bg}`}
+                  className={`rounded-[1.5rem] border border-greige shadow-nb p-3.5 space-y-3 min-h-[210px] ${meta.bg}`}
                 >
                   <div className="flex items-center justify-between gap-2 px-1">
                     <span className={`text-[11px] font-black uppercase tracking-wider ${meta.text}`}>
                       {meta.label}
                     </span>
-                    <span className="rounded-full bg-vanilla-light border border-bordeaux px-2.5 py-0.5 text-xs font-extrabold text-bordeaux">
+                    <span className="rounded-full bg-vanilla-light border border-greige px-2.5 py-0.5 text-xs font-extrabold text-bordeaux">
                       {items.length}
                     </span>
                   </div>
@@ -88,7 +93,7 @@ export function IssueManagementPage() {
                         <Link
                           key={r.reportId}
                           to="/institute/reports"
-                          className="block rounded-2xl bg-vanilla-light border-[1.5px] border-bordeaux shadow-nb-sm p-3 hover:-translate-y-0.5 transition-transform"
+                          className="block rounded-2xl bg-vanilla-light border border-greige shadow-nb-sm p-3 transition-transform"
                         >
                           <p className="text-[10px] font-extrabold uppercase text-cherry">
                             {r.reportId}
@@ -125,7 +130,7 @@ export function IssueManagementPage() {
                 {rejectedReports.map((r) => (
                   <div
                     key={r.reportId}
-                    className="rounded-2xl bg-oat-light border border-bordeaux/60 p-3.5 text-xs space-y-1"
+                    className="rounded-2xl bg-oat-light border border-greige/60 p-3.5 text-xs space-y-1"
                   >
                     <p className="font-extrabold text-bordeaux">
                       {r.reportId} · {r.categoryLabel || r.category}

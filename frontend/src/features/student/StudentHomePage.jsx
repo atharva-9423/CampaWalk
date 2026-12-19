@@ -16,6 +16,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { api } from '../../services/api';
 import { formatShortDate, getTimeGreeting } from '../../utils/formatters';
 import { requestFastLocation } from '../../utils/geolocation';
+import { useLiveRefresh } from '../../hooks/useLiveRefresh';
 
 export function StudentHomePage() {
   const { profile, updatePreferredCategory } = useAuth();
@@ -32,9 +33,11 @@ export function StudentHomePage() {
   const [dataError, setDataError] = useState('');
   const [capabilities, setCapabilities] = useState({});
 
-  const loadHomeData = useCallback(async () => {
-    setLoadingData(true);
-    setDataError('');
+  const loadHomeData = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) {
+      setLoadingData(true);
+      setDataError('');
+    }
     try {
       const [hazRes, repRes, capRes] = await Promise.allSettled([
         api.getNearbyHazards(),
@@ -55,19 +58,21 @@ export function StudentHomePage() {
         });
         setCapabilities(map);
       }
-      if (hazRes.status === 'rejected' && repRes.status === 'rejected') {
+      if (!silent && hazRes.status === 'rejected' && repRes.status === 'rejected') {
         setDataError(
           hazRes.reason?.message || 'Unable to load road-safety information from backend.'
         );
       }
     } finally {
-      setLoadingData(false);
+      if (!silent) setLoadingData(false);
     }
   }, []);
 
   useEffect(() => {
     loadHomeData();
   }, [loadHomeData]);
+
+  useLiveRefresh(() => loadHomeData({ silent: true }), { intervalMs: 8000 });
 
   const handleCategoryChange = async (next) => {
     setCategory(next);
@@ -191,7 +196,7 @@ export function StudentHomePage() {
             onSelect={setSelectedDest}
             pill
             placeholder="Start typing destination, gate, or landmark..."
-            inputClassName="w-full rounded-full bg-vanilla-light border-[1.5px] border-bordeaux shadow-[2px_2px_0px_#291218] pr-14 py-3 text-sm font-medium text-charcoal placeholder:text-greige-dark focus:outline-none focus:ring-2 focus:ring-gold"
+            inputClassName="w-full rounded-full bg-vanilla-light border border-greige shadow-nb-sm pr-14 py-3 text-sm font-medium text-charcoal placeholder:text-greige-dark focus:outline-none focus:ring-2 focus:ring-gold"
           />
           <button
             type="submit"
@@ -213,10 +218,10 @@ export function StudentHomePage() {
           <section className="cw-card p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-mutedred-soft border-[1.5px] border-bordeaux text-mutedred flex items-center justify-center">
+                <div className="w-9 h-9 rounded-xl bg-mutedred-soft border border-greige text-mutedred flex items-center justify-center">
                   <AlertTriangle className="w-4 h-4" />
                 </div>
-                <h2 className="text-lg font-black text-bordeaux">Active Area Hazards</h2>
+                <h2 className="text-lg font-black text-bordeaux">Verified Area Hazards</h2>
               </div>
               <span className="cw-tag bg-oat text-bordeaux">{hazards.length}</span>
             </div>
@@ -224,8 +229,8 @@ export function StudentHomePage() {
             {hazards.length === 0 ? (
               <EmptyState
                 icon={MapPin}
-                title="No active hazards recorded"
-                description="There are currently no submitted or verified hazards for your institution. Remember that absence of reports does not guarantee road safety."
+                title="No verified hazards recorded"
+                description="Only institution-verified hazards appear in the main app and route map. Pending or rejected reports stay hidden until approved."
                 action={
                   <Link
                     to="/student/reports/new"
@@ -240,7 +245,7 @@ export function StudentHomePage() {
                 {hazards.slice(0, 4).map((h) => (
                   <div
                     key={h.reportId}
-                    className="rounded-2xl bg-oat-light border border-bordeaux/50 p-3.5 flex items-start justify-between gap-3"
+                    className="rounded-2xl bg-oat-light border border-greige/50 p-3.5 flex items-start justify-between gap-3"
                   >
                     <div className="min-w-0">
                       <p className="text-sm font-extrabold text-bordeaux truncate">
@@ -271,7 +276,7 @@ export function StudentHomePage() {
           <section className="cw-card p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-teal-soft border-[1.5px] border-bordeaux text-teal flex items-center justify-center">
+                <div className="w-9 h-9 rounded-xl bg-teal-soft border border-greige text-teal flex items-center justify-center">
                   <FileText className="w-4 h-4" />
                 </div>
                 <h2 className="text-lg font-black text-bordeaux">My Recent Reports</h2>
@@ -304,7 +309,7 @@ export function StudentHomePage() {
                   <Link
                     key={r.reportId}
                     to="/student/reports"
-                    className="block rounded-2xl bg-oat-light border border-bordeaux/50 hover:bg-gold-soft transition-colors p-3.5"
+                    className="block rounded-2xl bg-oat-light border border-greige/50 hover:bg-gold-soft transition-colors p-3.5"
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">

@@ -8,6 +8,7 @@ import { EmptyState, ErrorState, LoadingState } from '../../components/StateView
 import { api } from '../../services/api';
 import { HAZARD_CATEGORIES, REPORT_STATUS_META } from '../../utils/constants';
 import { formatCoords, formatDateTime } from '../../utils/formatters';
+import { useLiveRefresh } from '../../hooks/useLiveRefresh';
 
 export function SafetyMapPage() {
   const [hazards, setHazards] = useState([]);
@@ -17,25 +18,33 @@ export function SafetyMapPage() {
   const [error, setError] = useState('');
   const [selected, setSelected] = useState(null);
 
-  const loadMapHazards = useCallback(async () => {
-    setLoading(true);
-    setError('');
+  const loadMapHazards = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
     try {
       const res = await api.getSafetyMapHazards({
         category: category || undefined,
         status: statusFilter || undefined,
       });
-      setHazards(res.hazards || []);
+      const list = res.hazards || [];
+      setHazards(list);
+      setSelected((prev) =>
+        prev ? list.find((item) => item.reportId === prev.reportId) || null : null
+      );
     } catch (err) {
-      setError(err.message || 'Could not load safety map records.');
+      if (!silent) setError(err.message || 'Could not load safety map records.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [category, statusFilter]);
 
   useEffect(() => {
     loadMapHazards();
   }, [loadMapHazards]);
+
+  useLiveRefresh(() => loadMapHazards({ silent: true }), { intervalMs: 8000 });
 
   return (
     <div className="space-y-5 animate-cw-fade">
@@ -87,9 +96,9 @@ export function SafetyMapPage() {
         {Object.entries(REPORT_STATUS_META).map(([key, meta]) => (
           <span
             key={key}
-            className="inline-flex items-center gap-1.5 rounded-full bg-vanilla-light border border-bordeaux px-3 py-1 text-[11px] font-bold text-bordeaux shadow-[1.5px_1.5px_0px_#291218]"
+            className="inline-flex items-center gap-1.5 rounded-full bg-vanilla-light border border-greige px-3 py-1 text-[11px] font-bold text-bordeaux shadow-nb-sm"
           >
-            <span className="w-2.5 h-2.5 rounded-full border border-bordeaux" style={{ backgroundColor: meta.color }} />
+            <span className="w-2.5 h-2.5 rounded-full border border-greige" style={{ backgroundColor: meta.color }} />
             {meta.label}
           </span>
         ))}
@@ -130,7 +139,7 @@ export function SafetyMapPage() {
       >
         {selected && (
           <>
-            <div className="rounded-[1.25rem] bg-vanilla-light border-[1.5px] border-bordeaux shadow-nb-sm p-4 space-y-2">
+            <div className="rounded-[1.25rem] bg-vanilla-light border border-greige shadow-nb-sm p-4 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="cw-label mb-0">Status</span>
                 <StatusBadge status={selected.status} />
@@ -144,11 +153,11 @@ export function SafetyMapPage() {
               </p>
             </div>
             {selected.imageUrl && (
-              <div className="rounded-[1.25rem] bg-vanilla-light border-[1.5px] border-bordeaux p-2 overflow-hidden">
+              <div className="rounded-[1.25rem] bg-vanilla-light border border-greige p-2 overflow-hidden">
                 <AuthImage
                   src={selected.imageUrl}
                   alt="Hazard photograph"
-                  className="w-full max-h-64 object-cover rounded-xl"
+                  className="w-full max-h-72 object-contain rounded-xl bg-oat-light"
                 />
               </div>
             )}

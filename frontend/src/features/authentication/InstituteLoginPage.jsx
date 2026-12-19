@@ -59,7 +59,7 @@ export function InstituteLoginPage() {
 
         <div className="cw-card-dark p-6 sm:p-7">
           <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-teal text-vanilla border-[1.5px] border-vanilla/80 shadow-[2px_2px_0px_#542126] flex items-center justify-center shrink-0">
+            <div className="w-12 h-12 rounded-2xl bg-teal text-vanilla border-[1.5px] border-vanilla/80 shadow-nb-sm flex items-center justify-center shrink-0">
               <Building2 className="w-6 h-6" />
             </div>
             <div>

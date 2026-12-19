@@ -1,0 +1,7 @@
+# Optional local neural AI-vs-Human image detector dependencies (zero API credits required).
+# Install locally with:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+#   pip install -r requirements-local-ai.txt
+transformers>=5.20.0
+sentence-transformers>=6.0.0
+safetensors>=0.8.0

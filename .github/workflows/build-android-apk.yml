@@ -1,0 +1,96 @@
+name: Build CAMPA WALK Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: "Production FastAPI backend URL (e.g. https://your-backend.example.com)"
+        required: false
+        default: "http://10.0.2.2:8000"
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install frontend dependencies & build web bundle
+        working-directory: frontend
+        env:
+          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || 'http://10.0.2.2:8000' }}
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_DATABASE_URL: ${{ secrets.VITE_FIREBASE_DATABASE_URL }}
+          VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+          VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
+          VITE_FIREBASE_VAPID_KEY: ${{ secrets.VITE_FIREBASE_VAPID_KEY }}
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Generate Capacitor Android project & inject Hey Campa services
+        working-directory: frontend
+        run: |
+          rm -rf android
+          npx cap add android
+          mkdir -p android/app/src/main/java/com/campawalk/app
+          cp ../android-native-overlay/MainActivity.kt android/app/src/main/java/com/campawalk/app/
+          cp ../android-native-overlay/CampaAssistantPlugin.kt android/app/src/main/java/com/campawalk/app/
+          cp ../android-native-overlay/CampaWakeService.kt android/app/src/main/java/com/campawalk/app/
+          cp ../android-native-overlay/CampaOverlayService.kt android/app/src/main/java/com/campawalk/app/
+          python3 - <<'PY'
+          from pathlib import Path
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          text = manifest.read_text(encoding="utf-8")
+          perms = """
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+          """
+          services = """
+                  <service
+                      android:name="com.campawalk.app.CampaWakeService"
+                      android:exported="false"
+                      android:foregroundServiceType="microphone" />
+                  <service
+                      android:name="com.campawalk.app.CampaOverlayService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse" />
+          """
+          text = text.replace("<application", perms + "\n    <application", 1)
+          text = text.replace("</application>", services + "\n    </application>", 1)
+          manifest.write_text(text, encoding="utf-8")
+          PY
+          npx cap sync android
+
+      - name: Compile Debug APK with Gradle
+        working-directory: frontend/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload CAMPA WALK APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: campawalk-hey-campa-debug-apk
+          path: frontend/android/app/build/outputs/apk/debug/app-debug.apk

@@ -133,7 +133,7 @@ export function StudentAuthPage() {
 
         <div className="cw-card-hero p-6 sm:p-7">
           <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-gold text-bordeaux border-[1.5px] border-bordeaux shadow-[2px_2px_0px_#291218] flex items-center justify-center shrink-0">
+            <div className="w-12 h-12 rounded-2xl bg-gold text-bordeaux border border-greige shadow-nb-sm flex items-center justify-center shrink-0">
               <GraduationCap className="w-6 h-6" />
             </div>
             <div>
@@ -159,7 +159,7 @@ export function StudentAuthPage() {
               }}
               className={`rounded-full py-2 text-xs font-extrabold transition-all ${
                 mode === 'login'
-                  ? 'bg-gold text-bordeaux border border-bordeaux'
+                  ? 'bg-gold text-bordeaux border border-greige'
                   : 'text-vanilla/80 hover:text-vanilla'
               }`}
             >
@@ -173,7 +173,7 @@ export function StudentAuthPage() {
               }}
               className={`rounded-full py-2 text-xs font-extrabold transition-all ${
                 mode === 'register'
-                  ? 'bg-gold text-bordeaux border border-bordeaux'
+                  ? 'bg-gold text-bordeaux border border-greige'
                   : 'text-vanilla/80 hover:text-vanilla'
               }`}
             >

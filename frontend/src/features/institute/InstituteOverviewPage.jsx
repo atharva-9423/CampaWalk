@@ -22,28 +22,33 @@ import { StatusBadge } from '../../components/StatusBadge';
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateViews';
 import { api } from '../../services/api';
 import { formatShortDate } from '../../utils/formatters';
+import { useLiveRefresh } from '../../hooks/useLiveRefresh';
 
 export function InstituteOverviewPage() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const loadDashboard = useCallback(async () => {
-    setLoading(true);
-    setError('');
+  const loadDashboard = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
     try {
       const res = await api.getInstituteDashboard();
       setData(res);
     } catch (err) {
-      setError(err.message || 'Unable to load institutional overview metrics.');
+      if (!silent) setError(err.message || 'Unable to load institutional overview metrics.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     loadDashboard();
   }, [loadDashboard]);
+
+  useLiveRefresh(() => loadDashboard({ silent: true }), { intervalMs: 8000 });
 
   if (loading) return <LoadingState message="Calculating live institutional metrics..." />;
   if (error) return <ErrorState message={error} onRetry={loadDashboard} />;
@@ -73,7 +78,7 @@ export function InstituteOverviewPage() {
       label: 'Verified Hazards',
       value: metrics.verified_hazards ?? 0,
       icon: AlertTriangle,
-      cardClass: 'bg-mutedred-soft text-bordeaux rounded-[1.5rem] border-[1.5px] border-bordeaux shadow-nb',
+      cardClass: 'bg-mutedred-soft text-bordeaux rounded-[1.5rem] border border-greige shadow-nb',
       valueClass: 'text-mutedred-deep',
     },
     {
@@ -87,7 +92,7 @@ export function InstituteOverviewPage() {
       label: 'Resolved Issues',
       value: metrics.resolved_issues ?? 0,
       icon: CheckCircle2,
-      cardClass: 'bg-sage-soft text-bordeaux rounded-[1.5rem] border-[1.5px] border-bordeaux shadow-nb',
+      cardClass: 'bg-sage-soft text-bordeaux rounded-[1.5rem] border border-greige shadow-nb',
       valueClass: 'text-sage-deep',
     },
   ];
@@ -192,7 +197,7 @@ export function InstituteOverviewPage() {
               {corridors.slice(0, 6).map((c) => (
                 <div
                   key={c.corridor_id}
-                  className="rounded-2xl bg-oat-light border border-bordeaux/50 px-4 py-3 flex items-center justify-between gap-3"
+                  className="rounded-2xl bg-oat-light border border-greige/50 px-4 py-3 flex items-center justify-between gap-3"
                 >
                   <div className="min-w-0">
                     <p className="text-sm font-extrabold text-bordeaux truncate">
@@ -234,7 +239,7 @@ export function InstituteOverviewPage() {
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse min-w-[600px]">
               <thead>
-                <tr className="border-b-[1.5px] border-bordeaux text-[11px] font-extrabold uppercase tracking-wider text-cherry">
+                <tr className="border-b border-greige text-[11px] font-extrabold uppercase tracking-wider text-cherry">
                   <th className="py-2.5 pr-4">Report ID</th>
                   <th className="py-2.5 pr-4">Category</th>
                   <th className="py-2.5 pr-4">Submitted by</th>

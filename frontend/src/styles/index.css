@@ -6,151 +6,145 @@
 
 @layer base {
   html {
-    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    background-color: #f4ede3;
-    color: #2e2e2e;
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #f2f1e8;
+    color: #1f1f1d;
     scroll-behavior: smooth;
     -webkit-tap-highlight-color: transparent;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
 
   body {
     overflow-x: hidden;
     min-height: 100dvh;
-    background-color: #f4ede3;
-    background-image: radial-gradient(rgba(181, 166, 157, 0.35) 1px, transparent 1px);
-    background-size: 22px 22px;
+    background-color: #f2f1e8;
+  }
+
+  /* Strong bold editorial typography */
+  h1,
+  h2,
+  h3,
+  .cw-display {
+    font-family: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+    letter-spacing: -0.03em;
   }
 
   :focus-visible {
-    outline: 2px solid #2f7775;
+    outline: 2px solid #1a1a1a;
     outline-offset: 2px;
   }
 }
 
 @layer components {
-  /* Refined Neo-Brutalism: thin crisp Bordeaux Noir borders + rounded corners + sharp offset shadows */
+  /* Flat editorial surfaces on warm cream paper — zero glow, zero bouncy hover lifts */
   .cw-card {
-    @apply bg-vanilla-light rounded-[1.5rem] border-[1.5px] border-bordeaux shadow-nb;
+    @apply bg-white rounded-[1.75rem] border border-greige/80;
   }
 
   .cw-card-hero {
-    @apply bg-cherry text-vanilla rounded-[1.5rem] border-[1.5px] border-bordeaux shadow-nb-md;
+    @apply bg-violet text-white rounded-[1.75rem] border border-transparent;
   }
 
   .cw-card-gold {
-    @apply bg-gold-soft text-bordeaux rounded-[1.5rem] border-[1.5px] border-bordeaux shadow-nb;
+    @apply bg-mustard text-bordeaux rounded-[1.75rem] border border-transparent;
   }
 
   .cw-card-teal {
-    @apply bg-teal-soft text-bordeaux rounded-[1.5rem] border-[1.5px] border-bordeaux shadow-nb;
+    @apply bg-violet-soft text-bordeaux rounded-[1.75rem] border border-violet/15;
   }
 
   .cw-card-oat {
-    @apply bg-oat text-bordeaux rounded-[1.5rem] border-[1.5px] border-bordeaux shadow-nb-sm;
+    @apply bg-oat-light text-bordeaux rounded-[1.75rem] border border-greige/80;
   }
 
   .cw-card-dark {
-    @apply bg-bordeaux text-vanilla rounded-[1.5rem] border-[1.5px] border-bordeaux shadow-nb-cherry;
+    @apply bg-bordeaux text-white rounded-[1.75rem] border border-bordeaux;
   }
 
   .cw-pill-btn {
     @apply inline-flex items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-bold tracking-tight
-      border-[1.5px] border-bordeaux shadow-nb-sm transition-all duration-150
-      hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-nb
-      active:translate-x-[1.5px] active:translate-y-[1.5px] active:shadow-none
-      disabled:opacity-50 disabled:pointer-events-none disabled:transform-none disabled:shadow-none;
+      border border-transparent transition-colors duration-150
+      disabled:opacity-50 disabled:pointer-events-none;
   }
 
   .cw-icon-btn {
-    @apply inline-flex items-center justify-center w-10 h-10 rounded-full bg-vanilla-light text-bordeaux
-      border-[1.5px] border-bordeaux shadow-nb-sm transition-all duration-150
-      hover:bg-oat-light hover:-translate-x-[0.5px] hover:-translate-y-[0.5px] hover:shadow-nb
-      active:translate-x-[1px] active:translate-y-[1px] active:shadow-none
+    @apply inline-flex items-center justify-center w-10 h-10 rounded-full bg-transparent text-bordeaux
+      border border-greige transition-colors duration-150
+      hover:bg-white
       disabled:opacity-50;
   }
 
   .cw-input {
-    @apply w-full rounded-2xl bg-vanilla-light border-[1.5px] border-bordeaux/80 px-4 py-2.5 text-sm font-medium text-charcoal
-      placeholder:text-greige-dark transition-all
-      focus:bg-white focus:border-teal focus:shadow-[2px_2px_0px_#2F7775] focus:outline-none;
+    @apply w-full rounded-2xl bg-oat-light border border-greige px-4 py-2.5 text-sm font-medium text-charcoal
+      placeholder:text-greige-dark/80 transition-colors duration-150
+      focus:bg-white focus:border-bordeaux focus:outline-none;
   }
 
   .cw-label {
-    @apply block text-[11px] font-extrabold uppercase tracking-[0.08em] text-cherry mb-1.5;
+    @apply block text-[11px] font-bold uppercase tracking-[0.07em] text-charcoal-light mb-1.5;
   }
 
   .cw-tag {
-    @apply inline-flex items-center gap-1.5 rounded-full border border-bordeaux/80 px-3 py-1 text-[11px] font-bold tracking-wide;
+    @apply inline-flex items-center gap-1.5 rounded-full border border-transparent px-3 py-1 text-[11px] font-bold tracking-wide;
   }
 }
 
-/* Custom Leaflet overrides matching the warm Neo-Brutalist palette */
+/* Cream Paper editorial Leaflet overrides */
 .leaflet-container {
-  font-family: 'Inter', system-ui, sans-serif;
-  background-color: #ebe3d9;
+  font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+  background-color: #e8e6da;
   z-index: 1;
 }
 
 .leaflet-popup-content-wrapper {
-  border-radius: 1.15rem;
-  border: 1.5px solid #291218;
-  box-shadow: 3px 3px 0px #291218;
-  background: #faf6f0;
-  color: #2e2e2e;
+  border-radius: 1.25rem;
+  border: 1px solid #d7d4c5;
+  box-shadow: 0 8px 24px -14px rgba(26, 26, 26, 0.22);
+  background: #ffffff;
+  color: #1f1f1d;
 }
 
 .leaflet-popup-tip {
-  background: #faf6f0;
-  border: 1.5px solid #291218;
+  background: #ffffff;
+  border: 1px solid #d7d4c5;
 }
 
 .leaflet-bar {
-  border: 1.5px solid #291218 !important;
-  border-radius: 0.9rem !important;
-  box-shadow: 2px 2px 0px #291218 !important;
+  border: 1px solid #d7d4c5 !important;
+  border-radius: 1rem !important;
+  box-shadow: none !important;
   overflow: hidden;
 }
 
 .leaflet-bar a {
-  background-color: #faf6f0 !important;
-  color: #291218 !important;
-  border-bottom: 1px solid #291218 !important;
+  background-color: #ffffff !important;
+  color: #1a1a1a !important;
+  border-bottom: 1px solid #e7e5da !important;
   font-weight: 700 !important;
 }
 
 .leaflet-bar a:hover {
-  background-color: #d6c09a !important;
+  background-color: #f7d15c !important;
+  color: #1a1a1a !important;
 }
 
-/* Crisp tactile animations respecting reduced motion */
-@keyframes cw-fade-up {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes cw-sheet-up {
-  from {
-    opacity: 0.85;
-    transform: translateY(24px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
+/* Clean opacity-only CSS fallback; GSAP drives main choreography */
 .animate-cw-fade {
-  animation: cw-fade-up 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: cw-fade-clean 0.2s ease-out backwards;
 }
 
 .animate-cw-sheet {
-  animation: cw-sheet-up 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: none;
+}
+
+@keyframes cw-fade-clean {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 /* Safe area padding for mobile bottom bar */
@@ -158,26 +152,26 @@
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
 
-/* Clean neo-brutalist scrollbar */
+/* Subtle cream scrollbar */
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-thumb {
-  background: #b5a69d;
+  background: #cbc7b8;
   border-radius: 9999px;
-  border: 1px solid #291218;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #9f9b8c;
 }
 ::-webkit-scrollbar-track {
-  background: #f4ede3;
+  background: transparent;
 }
 
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
   }
-  .animate-cw-fade,
-  .animate-cw-sheet,
   * {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;

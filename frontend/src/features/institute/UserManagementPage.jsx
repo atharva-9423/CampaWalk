@@ -3,15 +3,18 @@ import { Shield, Users } from 'lucide-react';
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateViews';
 import { api } from '../../services/api';
 import { formatShortDate, formatTravelCategory } from '../../utils/formatters';
+import { useLiveRefresh } from '../../hooks/useLiveRefresh';
 
 export function UserManagementPage() {
   const [data, setData] = useState({ students: [], administrators: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const loadUsers = useCallback(async () => {
-    setLoading(true);
-    setError('');
+  const loadUsers = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
     try {
       const res = await api.getInstituteUsers();
       setData({
@@ -19,15 +22,17 @@ export function UserManagementPage() {
         administrators: res.administrators || [],
       });
     } catch (err) {
-      setError(err.message || 'Unable to load institutional users.');
+      if (!silent) setError(err.message || 'Unable to load institutional users.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     loadUsers();
   }, [loadUsers]);
+
+  useLiveRefresh(() => loadUsers({ silent: true }), { intervalMs: 12000 });
 
   if (loading) return <LoadingState message="Loading institution directory..." />;
   if (error) return <ErrorState message={error} onRetry={loadUsers} />;
@@ -64,7 +69,7 @@ export function UserManagementPage() {
             {data.administrators.map((admin) => (
               <div
                 key={admin.adminId}
-                className="rounded-2xl bg-oat-light border-[1.5px] border-bordeaux shadow-nb-sm p-4 flex items-center justify-between gap-3"
+                className="rounded-2xl bg-oat-light border border-greige shadow-nb-sm p-4 flex items-center justify-between gap-3"
               >
                 <div className="min-w-0">
                   <p className="font-extrabold text-sm text-bordeaux truncate">{admin.name}</p>
@@ -98,7 +103,7 @@ export function UserManagementPage() {
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse min-w-[600px]">
               <thead>
-                <tr className="border-b-[1.5px] border-bordeaux text-[11px] font-extrabold uppercase tracking-wider text-cherry">
+                <tr className="border-b border-greige text-[11px] font-extrabold uppercase tracking-wider text-cherry">
                   <th className="py-2.5 pr-4">Enrollment</th>
                   <th className="py-2.5 pr-4">Name</th>
                   <th className="py-2.5 pr-4">Email</th>

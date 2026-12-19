@@ -22,7 +22,7 @@ export function RiskBadge({ level, score }) {
   const meta = RISK_LEVEL_META[level] || RISK_LEVEL_META.INSUFFICIENT_DATA;
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold tracking-wide whitespace-nowrap shadow-[1.5px_1.5px_0px_#291218] ${meta.badgeClass}`}
+      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold tracking-wide whitespace-nowrap shadow-nb-sm ${meta.badgeClass}`}
     >
       <span>{meta.label}</span>
       {score != null && <span className="opacity-95">· {Math.round(score)}/100</span>}

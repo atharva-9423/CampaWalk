@@ -19,6 +19,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { api } from '../../services/api';
 import { formatDistance, formatDuration, formatTravelCategory } from '../../utils/formatters';
 import { requestFastLocation } from '../../utils/geolocation';
+import { useLiveRefresh } from '../../hooks/useLiveRefresh';
 
 export function ExploreRoutesPage() {
   const { profile, updatePreferredCategory } = useAuth();
@@ -61,16 +62,22 @@ export function ExploreRoutesPage() {
   const [selectedRouteId, setSelectedRouteId] = useState(null);
   const [areaHazards, setAreaHazards] = useState([]);
 
+  const loadAreaHazards = useCallback(() => {
+    api
+      .getNearbyHazards()
+      .then((res) => setAreaHazards(res.hazards || []))
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     api
       .getRoutingCapabilities()
       .then((cap) => setCapabilities(cap))
       .catch(() => setCapabilities(null));
-    api
-      .getNearbyHazards()
-      .then((res) => setAreaHazards(res.hazards || []))
-      .catch(() => setAreaHazards([]));
-  }, []);
+    loadAreaHazards();
+  }, [loadAreaHazards]);
+
+  useLiveRefresh(loadAreaHazards, { intervalMs: 8000 });
 
   const unsupportedMap = useMemo(() => {
     const out = {};
@@ -133,7 +140,9 @@ export function ExploreRoutesPage() {
         travel_category: category,
       });
       setRouteResult(data);
-      if (data.routes?.length > 0) {
+      if (data.recommended_route_id) {
+        setSelectedRouteId(data.recommended_route_id);
+      } else if (data.routes?.length > 0) {
         setSelectedRouteId(data.routes[0].route_id);
       } else {
         setSelectedRouteId(null);
@@ -150,11 +159,22 @@ export function ExploreRoutesPage() {
     routeResult?.assessments?.find((a) => a.route_id === selectedRouteId) || null;
 
   const displayedHazards = useMemo(() => {
-    if (selectedAssessment?.matched_hazards?.length > 0) {
-      return selectedAssessment.matched_hazards;
+    if (areaHazards.length > 0) {
+      return areaHazards;
     }
-    return areaHazards;
+    return selectedAssessment?.matched_hazards || [];
   }, [selectedAssessment, areaHazards]);
+
+  const sortedAssessments = useMemo(() => {
+    const list = routeResult?.assessments || [];
+    const recId = routeResult?.recommended_route_id;
+    if (!recId) return list;
+    return [...list].sort((a, b) => {
+      if (a.route_id === recId) return -1;
+      if (b.route_id === recId) return 1;
+      return 0;
+    });
+  }, [routeResult]);
 
   return (
     <div className="space-y-5 animate-cw-fade">
@@ -175,7 +195,7 @@ export function ExploreRoutesPage() {
         />
       )}
 
-      <div className="rounded-2xl bg-bordeaux text-vanilla border-[1.5px] border-bordeaux shadow-nb-sm px-4 py-3 text-xs font-medium flex items-start gap-2.5">
+      <div className="rounded-2xl bg-bordeaux text-vanilla border border-greige shadow-nb-sm px-4 py-3 text-xs font-medium flex items-start gap-2.5">
         <ShieldAlert className="w-4 h-4 text-gold shrink-0 mt-0.5" />
         <span>
           Plan and review routes before moving. Avoid interacting with your phone while riding or
@@ -269,6 +289,19 @@ export function ExploreRoutesPage() {
 
           {routeResult?.assessments?.length > 0 && (
             <div className="space-y-3">
+              {routeResult.detour_reason && (
+                <div
+                  className={`rounded-2xl border border-greige shadow-nb-sm px-4 py-3 text-xs font-bold flex items-start gap-2.5 ${
+                    routeResult.detour_added
+                      ? 'bg-teal-soft text-teal-deep'
+                      : 'bg-gold-soft text-bordeaux'
+                  }`}
+                >
+                  <Info className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{routeResult.detour_reason}</span>
+                </div>
+              )}
+
               <div className="flex items-center justify-between px-1">
                 <h2 className="text-xs font-black uppercase tracking-wider text-bordeaux">
                   Route Comparison ({routeResult.assessments.length})
@@ -278,14 +311,16 @@ export function ExploreRoutesPage() {
                 </span>
               </div>
 
-              {routeResult.assessments.map((a) => {
+              {sortedAssessments.map((a) => {
                 const isSelected = a.route_id === selectedRouteId;
+                const isRecommended = a.route_id === routeResult.recommended_route_id;
+                const isDetour = Boolean(a.is_hazard_detour);
                 return (
                   <button
                     key={a.route_id}
                     type="button"
                     onClick={() => setSelectedRouteId(a.route_id)}
-                    className={`w-full text-left rounded-[1.5rem] p-5 transition-all border-[1.5px] border-bordeaux ${
+                    className={`w-full text-left rounded-[1.5rem] p-5 transition-all border border-greige ${
                       isSelected
                         ? 'bg-gold-soft text-bordeaux shadow-nb-md -translate-x-[1px] -translate-y-[1px]'
                         : 'bg-vanilla-light text-charcoal shadow-nb-sm hover:bg-oat-light'
@@ -293,12 +328,24 @@ export function ExploreRoutesPage() {
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
+                        <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                          {isRecommended && (
+                            <span className="rounded-full bg-sage text-vanilla border border-greige px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider">
+                              Recommended
+                            </span>
+                          )}
+                          {isDetour && (
+                            <span className="rounded-full bg-teal text-vanilla border border-greige px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider">
+                              Hazard Detour
+                            </span>
+                          )}
+                        </div>
                         <p className="font-black text-lg text-bordeaux">{a.name}</p>
                         <div className="flex flex-wrap items-center gap-2 mt-1.5">
                           <span className="rounded-full bg-bordeaux text-vanilla px-3 py-0.5 text-xs font-bold">
                             {formatDistance(a.distance_meters)}
                           </span>
-                          <span className="rounded-full bg-vanilla-light text-bordeaux border border-bordeaux px-3 py-0.5 text-xs font-bold">
+                          <span className="rounded-full bg-vanilla-light text-bordeaux border border-greige px-3 py-0.5 text-xs font-bold">
                             {formatDuration(a.duration_seconds)}
                           </span>
                         </div>
@@ -366,7 +413,7 @@ export function ExploreRoutesPage() {
                 ].map((stat) => (
                   <div
                     key={stat.label}
-                    className={`rounded-2xl border-[1.5px] border-bordeaux shadow-nb-sm p-3 text-center ${stat.bg}`}
+                    className={`rounded-2xl border border-greige shadow-nb-sm p-3 text-center ${stat.bg}`}
                   >
                     <p className="text-2xl font-black text-bordeaux">{stat.value}</p>
                     <p className="text-[11px] font-bold text-charcoal-light">{stat.label}</p>
@@ -396,7 +443,7 @@ export function ExploreRoutesPage() {
                     {selectedAssessment.matched_hazards.map((h) => (
                       <div
                         key={h.report_id}
-                        className="rounded-2xl bg-oat-light border border-bordeaux/50 px-3.5 py-3 flex items-center justify-between gap-3"
+                        className="rounded-2xl bg-oat-light border border-greige/50 px-3.5 py-3 flex items-center justify-between gap-3"
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">

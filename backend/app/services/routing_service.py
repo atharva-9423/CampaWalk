@@ -252,6 +252,160 @@ async def _fetch_ors_routes(
     }
 
 
+async def fetch_ors_avoidance_route(
+    origin_lat: float,
+    origin_lng: float,
+    dest_lat: float,
+    dest_lng: float,
+    travel_category: TravelCategory,
+    avoid_polygons: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """
+    Request a single real OpenRouteService route that avoids verified hazard polygons.
+    Returns None gracefully if ORS cannot find a valid detour around the polygons.
+    """
+    profile = ORS_PROFILES.get(travel_category)
+    settings = get_settings()
+    if not profile or not settings.is_routing_configured or settings.ROUTING_PROVIDER.lower().strip() != "openrouteservice":
+        return None
+
+    url = f"{settings.ROUTING_BASE_URL.rstrip('/')}/directions/{profile}/geojson"
+    headers = {
+        "Authorization": settings.OPENROUTESERVICE_API_KEY.strip(),
+        "Content-Type": "application/json",
+    }
+    body: Dict[str, Any] = {
+        "coordinates": [
+            [origin_lng, origin_lat],
+            [dest_lng, dest_lat],
+        ],
+        "options": {
+            "avoid_polygons": avoid_polygons,
+        },
+        "instructions": False,
+    }
+
+    try:
+        client = get_http_client()
+        response = await client.post(url, json=body, headers=headers)
+    except httpx.RequestError as exc:
+        logger.warning("ORS avoidance detour request error: %s", exc)
+        return None
+
+    if response.status_code != 200:
+        logger.info("ORS avoidance detour returned HTTP %s; keeping standard routes.", response.status_code)
+        return None
+
+    features = (response.json() or {}).get("features") or []
+    if not features:
+        return None
+
+    feature = features[0]
+    coords_lng_lat = (feature.get("geometry") or {}).get("coordinates") or []
+    coords_lat_lng = [[pt[1], pt[0]] for pt in coords_lng_lat if len(pt) >= 2]
+    if not coords_lat_lng:
+        return None
+
+    summary = (feature.get("properties") or {}).get("summary") or {}
+    return {
+        "route_id": "route-detour",
+        "name": "Hazard-avoidance detour",
+        "distance_meters": round(float(summary.get("distance", 0.0)), 1),
+        "duration_seconds": round(float(summary.get("duration", 0.0)), 1),
+        "coordinates": coords_lat_lng,
+        "provider": "openrouteservice",
+        "provider_profile": profile,
+        "is_hazard_detour": True,
+    }
+
+
+async def fetch_ors_route_with_instructions(
+    origin_lat: float,
+    origin_lng: float,
+    dest_lat: float,
+    dest_lng: float,
+    travel_category: TravelCategory,
+    avoid_polygons: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Fetch a single real OpenRouteService v2 route INCLUDING spoken turn-by-turn steps."""
+    profile = ORS_PROFILES.get(travel_category)
+    if not profile:
+        raise UnsupportedProfileError(
+            f"OpenRouteService does not supply a dedicated profile for '{travel_category.value}'."
+        )
+
+    settings = get_settings()
+    if not settings.is_routing_configured:
+        raise RoutingNotConfiguredError("OPENROUTESERVICE_API_KEY is not configured on the backend.")
+
+    url = f"{settings.ROUTING_BASE_URL.rstrip('/')}/directions/{profile}/geojson"
+    headers = {
+        "Authorization": settings.OPENROUTESERVICE_API_KEY.strip(),
+        "Content-Type": "application/json",
+    }
+    body: Dict[str, Any] = {
+        "coordinates": [
+            [origin_lng, origin_lat],
+            [dest_lng, dest_lat],
+        ],
+        "instructions": True,
+        "instructions_format": "text",
+        "language": "en",
+    }
+    if avoid_polygons:
+        body["options"] = {"avoid_polygons": avoid_polygons}
+
+    try:
+        client = get_http_client()
+        response = await client.post(url, json=body, headers=headers)
+    except httpx.RequestError as exc:
+        raise RoutingServiceError("Unable to reach OpenRouteService right now.") from exc
+
+    if response.status_code != 200:
+        detail = _extract_error_message(response)
+        raise RoutingServiceError(f"Routing service error ({response.status_code}): {detail}")
+
+    features = (response.json() or {}).get("features") or []
+    if not features:
+        raise RoutingServiceError("No route was returned for those coordinates.")
+
+    feature = features[0]
+    coords_lng_lat = (feature.get("geometry") or {}).get("coordinates") or []
+    coords_lat_lng = [[pt[1], pt[0]] for pt in coords_lng_lat if len(pt) >= 2]
+    props = feature.get("properties") or {}
+    summary = props.get("summary") or {}
+    segments = props.get("segments") or []
+
+    steps: List[Dict[str, Any]] = []
+    for seg in segments:
+        for st in seg.get("steps") or []:
+            wp = st.get("way_points") or [0, 0]
+            start_idx = int(wp[0]) if wp else 0
+            coord = coords_lat_lng[start_idx] if 0 <= start_idx < len(coords_lat_lng) else None
+            steps.append(
+                {
+                    "instruction": str(st.get("instruction") or "").strip(),
+                    "road_name": str(st.get("name") or "").strip(),
+                    "distance_meters": round(float(st.get("distance", 0.0)), 1),
+                    "duration_seconds": round(float(st.get("duration", 0.0)), 1),
+                    "maneuver_type": st.get("type"),
+                    "lat": coord[0] if coord else None,
+                    "lng": coord[1] if coord else None,
+                }
+            )
+
+    return {
+        "route_id": "route-detour" if avoid_polygons else "route-voice-primary",
+        "distance_meters": round(float(summary.get("distance", 0.0)), 1),
+        "duration_seconds": round(float(summary.get("duration", 0.0)), 1),
+        "coordinates": coords_lat_lng,
+        "steps": steps,
+        "provider": "openrouteservice",
+        "provider_profile": profile,
+        "is_hazard_detour": bool(avoid_polygons),
+    }
+
+
 async def _fetch_osrm_routes(
     origin_lat: float,
     origin_lng: float,

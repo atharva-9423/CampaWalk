@@ -89,7 +89,7 @@ export function StudentProfilePage() {
 
       <section className="cw-card-hero p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <span className="inline-flex items-center rounded-full bg-gold text-bordeaux border border-bordeaux px-3 py-1 text-xs font-extrabold">
+          <span className="inline-flex items-center rounded-full bg-gold text-bordeaux border border-greige px-3 py-1 text-xs font-extrabold">
             {profile?.enrollment_number || 'Student'}
           </span>
           <h2 className="text-2xl sm:text-3xl font-black text-vanilla mt-2">
@@ -103,7 +103,7 @@ export function StudentProfilePage() {
 
         <div className="flex flex-col items-start sm:items-end gap-2">
           <span
-            className={`inline-flex items-center gap-1.5 rounded-full border border-bordeaux px-3.5 py-1.5 text-xs font-extrabold ${
+            className={`inline-flex items-center gap-1.5 rounded-full border border-greige px-3.5 py-1.5 text-xs font-extrabold ${
               isEmailVerified ? 'bg-sage-soft text-sage-deep' : 'bg-gold-soft text-gold-deep'
             }`}
           >
