@@ -8,16 +8,17 @@ import {
   Loader2,
   LocateFixed,
   Navigation,
-  Search,
   ShieldAlert,
 } from 'lucide-react';
 import { LeafletMapView } from '../../components/LeafletMapView';
+import { PlaceAutocompleteInput } from '../../components/PlaceAutocompleteInput';
 import { TravelCategoryBar } from '../../components/TravelCategoryBar';
 import { RiskBadge, StatusBadge } from '../../components/StatusBadge';
 import { ConfigBanner, EmptyState, ErrorState } from '../../components/StateViews';
 import { useAuth } from '../../contexts/AuthContext';
 import { api } from '../../services/api';
 import { formatDistance, formatDuration, formatTravelCategory } from '../../utils/formatters';
+import { requestFastLocation } from '../../utils/geolocation';
 
 export function ExploreRoutesPage() {
   const { profile, updatePreferredCategory } = useAuth();
@@ -28,19 +29,29 @@ export function ExploreRoutesPage() {
   );
   const [capabilities, setCapabilities] = useState(null);
 
-  const [originQuery, setOriginQuery] = useState('');
+  const [originQuery, setOriginQuery] = useState(() => {
+    const olabel = searchParams.get('olabel');
+    if (olabel) return olabel;
+    const lat = parseFloat(searchParams.get('olat'));
+    const lng = parseFloat(searchParams.get('olng'));
+    return Number.isFinite(lat) && Number.isFinite(lng) ? 'Current location' : '';
+  });
   const [origin, setOrigin] = useState(() => {
     const lat = parseFloat(searchParams.get('olat'));
     const lng = parseFloat(searchParams.get('olng'));
     return Number.isFinite(lat) && Number.isFinite(lng)
-      ? { lat, lng, label: 'Current location' }
+      ? { lat, lng, label: searchParams.get('olabel') || 'Current location' }
       : null;
   });
-  const [originSuggestions, setOriginSuggestions] = useState([]);
 
   const [destQuery, setDestQuery] = useState(searchParams.get('dest') || '');
-  const [destination, setDestination] = useState(null);
-  const [destSuggestions, setDestSuggestions] = useState([]);
+  const [destination, setDestination] = useState(() => {
+    const lat = parseFloat(searchParams.get('dlat'));
+    const lng = parseFloat(searchParams.get('dlng'));
+    return Number.isFinite(lat) && Number.isFinite(lng)
+      ? { lat, lng, label: searchParams.get('dest') || 'Selected destination' }
+      : null;
+  });
 
   const [userLocation, setUserLocation] = useState(null);
   const [geoMessage, setGeoMessage] = useState('');
@@ -81,43 +92,25 @@ export function ExploreRoutesPage() {
   };
 
   const handleUseCurrentLocation = () => {
-    if (!navigator.geolocation) {
-      setGeoMessage('Geolocation is unavailable in this browser. Search or pin an origin manually.');
-      return;
-    }
-    setGeoMessage('Requesting GPS permission...');
-    navigator.geolocation.getCurrentPosition(
+    setGeoMessage('Fetching live location...');
+    requestFastLocation(
       (pos) => {
         const coords = {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          label: `Current GPS (${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)})`,
+          lat: pos.lat,
+          lng: pos.lng,
+          label: `Current GPS (${pos.lat.toFixed(4)}, ${pos.lng.toFixed(4)})`,
         };
         setUserLocation(coords);
         setOrigin(coords);
         setOriginQuery(coords.label);
-        setOriginSuggestions([]);
         setGeoMessage('Current location set as origin.');
       },
-      () => {
-        setGeoMessage('Location permission denied or GPS unavailable. Enter your origin manually.');
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
+      (errMsg) => setGeoMessage(errMsg)
     );
   };
 
-  const searchPlace = useCallback(async (query, setter) => {
-    if (!query || query.trim().length < 3) {
-      setter([]);
-      return;
-    }
-    try {
-      const res = await api.geocode(query.trim(), 5);
-      setter(res.results || []);
-    } catch (err) {
-      setRouteError(err.message);
-      setter([]);
-    }
+  const handleAutocompleteError = useCallback((msg) => {
+    setRouteError(msg);
   }, []);
 
   const handleSearchRoutes = async (e) => {
@@ -206,7 +199,7 @@ export function ExploreRoutesPage() {
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         <div className="xl:col-span-5 space-y-4">
           <form onSubmit={handleSearchRoutes} className="cw-card p-5 space-y-4">
-            <div className="space-y-1.5 relative">
+            <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <label className="cw-label mb-0" htmlFor="origin-input">
                   Origin
@@ -220,97 +213,29 @@ export function ExploreRoutesPage() {
                   Use GPS
                 </button>
               </div>
-              <div className="flex gap-2">
-                <input
-                  id="origin-input"
-                  type="text"
-                  value={originQuery}
-                  onChange={(e) => {
-                    setOriginQuery(e.target.value);
-                    setOrigin(null);
-                  }}
-                  placeholder="Enter starting landmark or address"
-                  className="cw-input"
-                />
-                <button
-                  type="button"
-                  onClick={() => searchPlace(originQuery, setOriginSuggestions)}
-                  className="cw-icon-btn shrink-0"
-                  aria-label="Search origin"
-                >
-                  <Search className="w-4 h-4" />
-                </button>
-              </div>
+              <PlaceAutocompleteInput
+                id="origin-input"
+                value={originQuery}
+                onChange={setOriginQuery}
+                onSelect={setOrigin}
+                onError={handleAutocompleteError}
+                placeholder="Type starting landmark or address..."
+              />
               {geoMessage && <p className="text-[11px] font-semibold text-greige-dark">{geoMessage}</p>}
-              {originSuggestions.length > 0 && (
-                <ul className="rounded-2xl bg-vanilla-light border-[1.5px] border-bordeaux shadow-nb-sm divide-y divide-oat overflow-hidden mt-1">
-                  {originSuggestions.map((item, idx) => (
-                    <li key={`${item.lat}-${item.lng}-${idx}`}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOrigin({ lat: item.lat, lng: item.lng, label: item.display_name });
-                          setOriginQuery(item.display_name);
-                          setOriginSuggestions([]);
-                        }}
-                        className="w-full text-left px-3.5 py-2.5 text-xs font-medium hover:bg-gold-soft transition-colors"
-                      >
-                        {item.display_name}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
             </div>
 
             <div className="space-y-1.5">
               <label className="cw-label mb-0" htmlFor="dest-input">
                 Destination
               </label>
-              <div className="flex gap-2">
-                <input
-                  id="dest-input"
-                  type="text"
-                  value={destQuery}
-                  onChange={(e) => {
-                    setDestQuery(e.target.value);
-                    setDestination(null);
-                  }}
-                  placeholder="Search destination"
-                  className="cw-input"
-                />
-                <button
-                  type="button"
-                  onClick={() => searchPlace(destQuery, setDestSuggestions)}
-                  className="cw-icon-btn shrink-0"
-                  aria-label="Search destination"
-                >
-                  <Search className="w-4 h-4" />
-                </button>
-              </div>
-              {destSuggestions.length > 0 && (
-                <ul className="rounded-2xl bg-vanilla-light border-[1.5px] border-bordeaux shadow-nb-sm divide-y divide-oat overflow-hidden mt-1">
-                  {destSuggestions.map((item, idx) => (
-                    <li key={`${item.lat}-${item.lng}-${idx}`}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDestination({
-                            lat: item.lat,
-                            lng: item.lng,
-                            label: item.display_name,
-                          });
-                          setDestQuery(item.display_name);
-                          setDestSuggestions([]);
-                        }}
-                        className="w-full text-left px-3.5 py-2.5 text-xs font-medium hover:bg-gold-soft transition-colors"
-                      >
-                        {item.display_name}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
+              <PlaceAutocompleteInput
+                id="dest-input"
+                value={destQuery}
+                onChange={setDestQuery}
+                onSelect={setDestination}
+                onError={handleAutocompleteError}
+                placeholder="Type destination landmark or address..."
+              />
             </div>
 
             <button

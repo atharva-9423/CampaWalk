@@ -1,5 +1,6 @@
 import logging
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -7,6 +8,31 @@ from app.core.config import get_settings
 from app.core.constants import ORS_PROFILES, OSRM_PROFILES, TravelCategory
 
 logger = logging.getLogger(__name__)
+
+# Persistent keep-alive HTTP client avoids paying DNS + TLS handshake cost per request
+_http_client: Optional[httpx.AsyncClient] = None
+
+# In-memory TTL cache for geocoding queries (reduces Nominatim latency & respects rate limits)
+_GEOCODE_CACHE_TTL_SECONDS = 600.0
+_GEOCODE_CACHE_MAX = 256
+_geocode_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+
+
+def get_http_client() -> httpx.AsyncClient:
+    global _http_client
+    if _http_client is None or _http_client.is_closed:
+        _http_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(18.0, connect=6.0),
+            limits=httpx.Limits(max_keepalive_connections=12, max_connections=24, keepalive_expiry=60.0),
+        )
+    return _http_client
+
+
+async def close_http_client() -> None:
+    global _http_client
+    if _http_client is not None and not _http_client.is_closed:
+        await _http_client.aclose()
+    _http_client = None
 
 
 class RoutingServiceError(RuntimeError):
@@ -56,20 +82,28 @@ def get_provider_profile_support() -> Dict[str, Any]:
 
 
 async def geocode_place(query: str, limit: int = 5) -> List[Dict[str, Any]]:
-    """Query OpenStreetMap Nominatim for real location results."""
+    """Query OpenStreetMap Nominatim for real location results with TTL cache & keep-alive pooling."""
+    normalized = " ".join(query.strip().lower().split())
+    cache_key = f"{limit}:{normalized}"
+    now = time.monotonic()
+
+    cached = _geocode_cache.get(cache_key)
+    if cached and cached[0] > now:
+        return cached[1]
+
     settings = get_settings()
     url = f"{settings.GEOCODING_BASE_URL.rstrip('/')}/search"
     params = {
-        "q": query,
+        "q": query.strip(),
         "format": "jsonv2",
-        "addressdetails": 1,
+        "addressdetails": 0,
         "limit": limit,
     }
     headers = {"User-Agent": settings.GEOCODING_USER_AGENT}
 
     try:
-        async with httpx.AsyncClient(timeout=12.0) as client:
-            response = await client.get(url, params=params, headers=headers)
+        client = get_http_client()
+        response = await client.get(url, params=params, headers=headers, timeout=10.0)
     except httpx.RequestError as exc:
         logger.warning("Geocoding request error: %s", exc)
         raise RoutingServiceError(
@@ -96,6 +130,10 @@ async def geocode_place(query: str, limit: int = 5) -> List[Dict[str, Any]]:
             )
         except (KeyError, TypeError, ValueError):
             continue
+
+    if len(_geocode_cache) >= _GEOCODE_CACHE_MAX:
+        _geocode_cache.pop(next(iter(_geocode_cache)), None)
+    _geocode_cache[cache_key] = (now + _GEOCODE_CACHE_TTL_SECONDS, results)
     return results
 
 
@@ -161,12 +199,11 @@ async def _fetch_ors_routes(
     }
 
     try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
+        client = get_http_client()
+        response = await client.post(url, json=body, headers=headers)
+        if response.status_code == 400 and "alternative_routes" in response.text.lower():
+            body.pop("alternative_routes", None)
             response = await client.post(url, json=body, headers=headers)
-            # If alternative_routes fails (e.g. long distance limit in ORS), retry standard single route
-            if response.status_code == 400 and "alternative_routes" in response.text.lower():
-                body.pop("alternative_routes", None)
-                response = await client.post(url, json=body, headers=headers)
     except httpx.RequestError as exc:
         logger.warning("OpenRouteService request error: %s", exc)
         raise RoutingServiceError(
@@ -235,8 +272,8 @@ async def _fetch_osrm_routes(
     params = {"alternatives": "true", "overview": "full", "geometries": "geojson"}
 
     try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            response = await client.get(url, params=params)
+        client = get_http_client()
+        response = await client.get(url, params=params)
     except httpx.RequestError as exc:
         logger.warning("OSRM request error: %s", exc)
         raise RoutingServiceError("Unable to reach the configured OSRM routing server.") from exc

@@ -1,5 +1,8 @@
+import hashlib
+import threading
+import time
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Tuple
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -8,6 +11,15 @@ from app.core.constants import UserRole
 from app.core.firebase import FirebaseUnavailableError, require_firebase_auth, require_firebase_db
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+# Short-lived in-memory caches to avoid 3x remote round-trips per API request
+_TOKEN_CACHE_TTL_SECONDS = 45.0
+_PROFILE_CACHE_TTL_SECONDS = 60.0
+_MAX_CACHE_ENTRIES = 512
+
+_cache_lock = threading.Lock()
+_token_cache: dict[str, Tuple[float, dict]] = {}
+_profile_cache: dict[str, Tuple[float, "AuthenticatedUser"]] = {}
 
 
 @dataclass(frozen=True)
@@ -26,6 +38,23 @@ class AuthenticatedUser:
     permissions: Optional[list[str]] = None
 
 
+def invalidate_user_cache(uid: str) -> None:
+    """Evict cached profile immediately when user data changes."""
+    with _cache_lock:
+        _profile_cache.pop(uid, None)
+
+
+def _prune_if_needed(cache: dict, now: float) -> None:
+    if len(cache) < _MAX_CACHE_ENTRIES:
+        return
+    expired = [k for k, (exp, _) in cache.items() if exp <= now]
+    for k in expired:
+        cache.pop(k, None)
+    if len(cache) >= _MAX_CACHE_ENTRIES:
+        # Remove oldest entry
+        cache.pop(next(iter(cache)), None)
+
+
 def verify_firebase_id_token(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
 ) -> dict:
@@ -36,10 +65,18 @@ def verify_firebase_id_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    raw_token = credentials.credentials
+    token_key = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    now = time.monotonic()
+
+    with _cache_lock:
+        cached = _token_cache.get(token_key)
+        if cached and cached[0] > now:
+            return cached[1]
+
     try:
         fb_auth = require_firebase_auth()
-        decoded = fb_auth.verify_id_token(credentials.credentials, check_revoked=True)
-        return decoded
+        decoded = fb_auth.verify_id_token(raw_token, check_revoked=True)
     except FirebaseUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -52,15 +89,32 @@ def verify_firebase_id_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    # Cache strictly up to min(TTL, token exp) so expired tokens are never served
+    token_exp_wall = float(decoded.get("exp") or 0)
+    remaining_wall = max(0.0, token_exp_wall - time.time()) if token_exp_wall else _TOKEN_CACHE_TTL_SECONDS
+    ttl = min(_TOKEN_CACHE_TTL_SECONDS, remaining_wall)
+    if ttl > 1.0:
+        with _cache_lock:
+            _prune_if_needed(_token_cache, now)
+            _token_cache[token_key] = (now + ttl, decoded)
+
+    return decoded
+
 
 def get_current_user(decoded_token: dict = Depends(verify_firebase_id_token)) -> AuthenticatedUser:
-    """Resolve authenticated user's authoritative role and institution from RTDB."""
+    """Resolve authenticated user's authoritative role and institution from RTDB (with short TTL cache)."""
     uid = decoded_token.get("uid")
     if not uid:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authenticated token is missing user identifier.",
         )
+
+    now = time.monotonic()
+    with _cache_lock:
+        cached = _profile_cache.get(uid)
+        if cached and cached[0] > now:
+            return cached[1]
 
     try:
         fb_db = require_firebase_db()
@@ -79,7 +133,7 @@ def get_current_user(decoded_token: dict = Depends(verify_firebase_id_token)) ->
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Administrator account is not bound to an authorized institution.",
             )
-        return AuthenticatedUser(
+        user_obj = AuthenticatedUser(
             uid=uid,
             email=decoded_token.get("email") or admin_record.get("email", ""),
             email_verified=bool(decoded_token.get("email_verified", False)),
@@ -89,6 +143,10 @@ def get_current_user(decoded_token: dict = Depends(verify_firebase_id_token)) ->
             full_name=admin_record.get("name", "Administrator"),
             permissions=admin_record.get("permissions", ["all"]),
         )
+        with _cache_lock:
+            _prune_if_needed(_profile_cache, now)
+            _profile_cache[uid] = (now + _PROFILE_CACHE_TTL_SECONDS, user_obj)
+        return user_obj
 
     # Check Student record
     student_record = fb_db.reference(f"students/{uid}").get()
@@ -99,7 +157,7 @@ def get_current_user(decoded_token: dict = Depends(verify_firebase_id_token)) ->
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Student account is missing institutional association.",
             )
-        return AuthenticatedUser(
+        user_obj = AuthenticatedUser(
             uid=uid,
             email=decoded_token.get("email") or student_record.get("email", ""),
             email_verified=bool(decoded_token.get("email_verified", False)),
@@ -110,6 +168,10 @@ def get_current_user(decoded_token: dict = Depends(verify_firebase_id_token)) ->
             enrollment_number=student_record.get("enrollmentNumber"),
             preferred_travel_category=student_record.get("preferredTravelCategory", "pedestrian"),
         )
+        with _cache_lock:
+            _prune_if_needed(_profile_cache, now)
+            _profile_cache[uid] = (now + _PROFILE_CACHE_TTL_SECONDS, user_obj)
+        return user_obj
 
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,

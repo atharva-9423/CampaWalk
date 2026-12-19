@@ -11,6 +11,7 @@ from app.api import auth, health, institute, notifications, reports, routes
 from app.core.config import get_settings
 from app.core.firebase import initialize_firebase
 from app.middleware.rate_limit import limiter
+from app.services.routing_service import close_http_client
 
 settings = get_settings()
 logging.basicConfig(
@@ -24,6 +25,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(_app: FastAPI):
     initialize_firebase()
     yield
+    await close_http_client()
 
 
 app = FastAPI(

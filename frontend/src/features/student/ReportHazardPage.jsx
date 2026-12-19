@@ -13,6 +13,7 @@ import { LeafletMapView } from '../../components/LeafletMapView';
 import { api } from '../../services/api';
 import { HAZARD_CATEGORIES } from '../../utils/constants';
 import { formatCoords } from '../../utils/formatters';
+import { requestFastLocation } from '../../utils/geolocation';
 import { compressHazardImage } from '../../utils/imageCompress';
 
 export function ReportHazardPage() {
@@ -32,20 +33,13 @@ export function ReportHazardPage() {
   const [createdReport, setCreatedReport] = useState(null);
 
   const handleUseGps = () => {
-    if (!navigator.geolocation) {
-      setGeoStatus('Geolocation is unavailable in this browser. Tap on the map to pin the location.');
-      return;
-    }
-    setGeoStatus('Requesting location permission...');
-    navigator.geolocation.getCurrentPosition(
+    setGeoStatus('Fetching live location...');
+    requestFastLocation(
       (pos) => {
-        setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-        setGeoStatus('GPS location captured. You can tap the map to adjust the pin.');
+        setCoords({ lat: pos.lat, lng: pos.lng });
+        setGeoStatus('Location captured. Tap the map anytime to adjust the pin.');
       },
-      () => {
-        setGeoStatus('Location permission denied or GPS unavailable. Tap the map to place the pin manually.');
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
+      (errMsg) => setGeoStatus(errMsg)
     );
   };
 

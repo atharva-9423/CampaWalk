@@ -1,7 +1,23 @@
 import { auth } from './firebase';
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/+$/, '');
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
 const V1 = `${API_BASE}/api/v1`;
+
+// Lightweight client-side TTL caches for instant repeat lookups
+const _clientCache = new Map();
+function cacheGet(key) {
+  const entry = _clientCache.get(key);
+  if (entry && entry.exp > Date.now()) return entry.value;
+  return null;
+}
+function cacheSet(key, value, ttlMs) {
+  if (_clientCache.size > 200) {
+    const firstKey = _clientCache.keys().next().value;
+    _clientCache.delete(firstKey);
+  }
+  _clientCache.set(key, { value, exp: Date.now() + ttlMs });
+  return value;
+}
 
 export class ApiError extends Error {
   constructor(message, status = 0, data = null) {
@@ -24,7 +40,7 @@ async function getAuthHeaders(includeJson = true) {
   return headers;
 }
 
-async function request(path, { method = 'GET', body = null, isFormData = false, requireAuth = true } = {}) {
+async function request(path, { method = 'GET', body = null, isFormData = false, requireAuth = true, signal } = {}) {
   const headers = requireAuth
     ? await getAuthHeaders(!isFormData)
     : isFormData
@@ -37,8 +53,12 @@ async function request(path, { method = 'GET', body = null, isFormData = false, 
       method,
       headers,
       body: body ? (isFormData ? body : JSON.stringify(body)) : undefined,
+      signal,
     });
-  } catch {
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw err;
+    }
     throw new ApiError(
       'Cannot reach the CAMPA WALK backend API. Confirm the server is running and VITE_API_BASE_URL is configured.',
       0
@@ -68,15 +88,30 @@ export const api = {
   listInstitutes: () => request('/institutes', { requireAuth: false }),
   registerStudent: (payload) =>
     request('/students/register', { method: 'POST', body: payload, requireAuth: false }),
-  getRoutingCapabilities: () => request('/routes/capabilities', { requireAuth: false }),
+  getRoutingCapabilities: async () => {
+    const cached = cacheGet('routes:capabilities');
+    if (cached) return cached;
+    const data = await request('/routes/capabilities', { requireAuth: false });
+    return cacheSet('routes:capabilities', data, 5 * 60 * 1000);
+  },
 
   // User profile
   getMe: () => request('/users/me'),
   updateMe: (payload) => request('/users/me', { method: 'PATCH', body: payload }),
 
   // Student routing & risk assessment
-  geocode: (query, limit = 5) =>
-    request('/routes/geocode', { method: 'POST', body: { query, limit } }),
+  geocode: async (query, limit = 5, { signal } = {}) => {
+    const normalized = query.trim().toLowerCase().replace(/\s+/g, ' ');
+    const cacheKey = `geo:${limit}:${normalized}`;
+    const cached = cacheGet(cacheKey);
+    if (cached) return cached;
+    const data = await request('/routes/geocode', {
+      method: 'POST',
+      body: { query, limit },
+      signal,
+    });
+    return cacheSet(cacheKey, data, 10 * 60 * 1000);
+  },
   searchRoutes: (payload) => request('/routes/search', { method: 'POST', body: payload }),
   getAssessment: (id) => request(`/routes/assessments/${encodeURIComponent(id)}`),
 

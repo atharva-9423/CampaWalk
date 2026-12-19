@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from app.core.config import get_settings
 from app.core.constants import TravelCategory, UserRole
 from app.core.firebase import FirebaseUnavailableError, require_firebase_auth
-from app.core.security import AuthenticatedUser, get_current_user
+from app.core.security import AuthenticatedUser, get_current_user, invalidate_user_cache
 from app.middleware.rate_limit import limiter
 from app.repositories.firebase_repo import FirebaseRepository
 from app.schemas.auth import (
@@ -221,6 +221,7 @@ def update_my_profile(
 
     try:
         updated = repo.update_student(user.uid, updates)
+        invalidate_user_cache(user.uid)
     except FirebaseUnavailableError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
 

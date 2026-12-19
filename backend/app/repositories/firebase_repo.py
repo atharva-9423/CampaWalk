@@ -1,6 +1,8 @@
 import base64
+import threading
+import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.firebase import (
     require_firebase_db,
@@ -9,16 +11,57 @@ from app.core.firebase import (
 )
 from app.utils.geo import utc_now_iso
 
+_repo_lock = threading.Lock()
+_repo_cache: Dict[str, Tuple[float, Any]] = {}
+_INSTITUTES_TTL = 120.0
+_REPORTS_TTL = 20.0
+
+
+def _cache_get(key: str) -> Any:
+    now = time.monotonic()
+    with _repo_lock:
+        entry = _repo_cache.get(key)
+        if entry and entry[0] > now:
+            return entry[1]
+    return None
+
+
+def _cache_set(key: str, value: Any, ttl: float) -> Any:
+    with _repo_lock:
+        _repo_cache[key] = (time.monotonic() + ttl, value)
+    return value
+
+
+def _cache_invalidate(*keys: str) -> None:
+    with _repo_lock:
+        for k in keys:
+            _repo_cache.pop(k, None)
+
 
 class FirebaseRepository:
     """Authoritative data access layer for Firebase Realtime Database and Storage."""
+
+    def _get_all_reports_cached(self) -> Dict[str, Any]:
+        cached = _cache_get("hazardReports:all")
+        if cached is not None:
+            return cached
+        db = require_firebase_db()
+        raw = db.reference("hazardReports").get() or {}
+        return _cache_set("hazardReports:all", raw if isinstance(raw, dict) else {}, _REPORTS_TTL)
+
+    def _get_all_institutes_cached(self) -> Dict[str, Any]:
+        cached = _cache_get("institutes:all")
+        if cached is not None:
+            return cached
+        db = require_firebase_db()
+        raw = db.reference("institutes").get() or {}
+        return _cache_set("institutes:all", raw if isinstance(raw, dict) else {}, _INSTITUTES_TTL)
 
     # ------------------------------------------------------------------
     # Institutes
     # ------------------------------------------------------------------
     def list_institutes(self) -> List[Dict[str, Any]]:
-        db = require_firebase_db()
-        raw = db.reference("institutes").get() or {}
+        raw = self._get_all_institutes_cached()
         items: List[Dict[str, Any]] = []
         for institute_id, record in raw.items():
             if not isinstance(record, dict):
@@ -38,14 +81,13 @@ class FirebaseRepository:
         return items
 
     def get_institute(self, institute_id: str) -> Optional[Dict[str, Any]]:
-        db = require_firebase_db()
-        record = db.reference(f"institutes/{institute_id}").get()
+        raw = self._get_all_institutes_cached()
+        record = raw.get(institute_id)
         return record if isinstance(record, dict) else None
 
     def find_institute_by_code(self, institution_code: str) -> Optional[Dict[str, Any]]:
         target = institution_code.strip().upper()
-        db = require_firebase_db()
-        raw = db.reference("institutes").get() or {}
+        raw = self._get_all_institutes_cached()
         for institute_id, record in raw.items():
             if not isinstance(record, dict):
                 continue
@@ -65,6 +107,7 @@ class FirebaseRepository:
             "updatedAt": utc_now_iso(),
         }
         db.reference(f"institutes/{institute_id}/coverageConfiguration").set(payload)
+        _cache_invalidate("institutes:all")
         return payload
 
     # ------------------------------------------------------------------
@@ -145,6 +188,7 @@ class FirebaseRepository:
         db = require_firebase_db()
         report_id = report_data["reportId"]
         db.reference(f"hazardReports/{report_id}").set(report_data)
+        _cache_invalidate("hazardReports:all")
         return report_data
 
     def get_report(self, report_id: str) -> Optional[Dict[str, Any]]:
@@ -153,8 +197,7 @@ class FirebaseRepository:
         return record if isinstance(record, dict) else None
 
     def list_reports_by_student(self, student_uid: str) -> List[Dict[str, Any]]:
-        db = require_firebase_db()
-        raw = db.reference("hazardReports").get() or {}
+        raw = self._get_all_reports_cached()
         items = [
             record
             for record in raw.values()
@@ -164,8 +207,7 @@ class FirebaseRepository:
         return items
 
     def list_reports_by_institute(self, institute_id: str) -> List[Dict[str, Any]]:
-        db = require_firebase_db()
-        raw = db.reference("hazardReports").get() or {}
+        raw = self._get_all_reports_cached()
         items = [
             record
             for record in raw.values()
@@ -178,11 +220,13 @@ class FirebaseRepository:
         db = require_firebase_db()
         updates["updatedAt"] = utc_now_iso()
         db.reference(f"hazardReports/{report_id}").update(updates)
+        _cache_invalidate("hazardReports:all")
         return self.get_report(report_id) or {}
 
     def append_status_history(self, report_id: str, entry: Dict[str, Any]) -> None:
         db = require_firebase_db()
         db.reference(f"hazardReports/{report_id}/statusHistory").push(entry)
+        _cache_invalidate("hazardReports:all")
 
     def upsert_issue_record(self, report_id: str, issue_data: Dict[str, Any]) -> Dict[str, Any]:
         db = require_firebase_db()

@@ -7,14 +7,15 @@ import {
   FileText,
   LocateFixed,
   MapPin,
-  Search,
 } from 'lucide-react';
 import { TravelCategoryBar } from '../../components/TravelCategoryBar';
+import { PlaceAutocompleteInput } from '../../components/PlaceAutocompleteInput';
 import { StatusBadge } from '../../components/StatusBadge';
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateViews';
 import { useAuth } from '../../contexts/AuthContext';
 import { api } from '../../services/api';
 import { formatShortDate, getTimeGreeting } from '../../utils/formatters';
+import { requestFastLocation } from '../../utils/geolocation';
 
 export function StudentHomePage() {
   const { profile, updatePreferredCategory } = useAuth();
@@ -22,6 +23,7 @@ export function StudentHomePage() {
 
   const [category, setCategory] = useState(profile?.preferred_travel_category || 'pedestrian');
   const [destinationQuery, setDestinationQuery] = useState('');
+  const [selectedDest, setSelectedDest] = useState(null);
   const [locationState, setLocationState] = useState({ status: 'idle', coords: null, message: '' });
 
   const [hazards, setHazards] = useState([]);
@@ -77,31 +79,18 @@ export function StudentHomePage() {
   };
 
   const requestLocation = () => {
-    if (!navigator.geolocation) {
-      setLocationState({
-        status: 'error',
-        coords: null,
-        message: 'Geolocation is not supported by this browser. Enter an origin manually on Explore.',
-      });
-      return;
-    }
-    setLocationState({ status: 'loading', coords: null, message: 'Requesting location...' });
-    navigator.geolocation.getCurrentPosition(
+    setLocationState({ status: 'loading', coords: null, message: 'Fetching live location...' });
+    requestFastLocation(
       (pos) => {
         setLocationState({
           status: 'granted',
-          coords: { lat: pos.coords.latitude, lng: pos.coords.longitude },
+          coords: { lat: pos.lat, lng: pos.lng },
           message: 'Current location acquired.',
         });
       },
-      () => {
-        setLocationState({
-          status: 'error',
-          coords: null,
-          message: 'Location permission denied or unavailable. You can enter your origin manually.',
-        });
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
+      (errMsg) => {
+        setLocationState({ status: 'error', coords: null, message: errMsg });
+      }
     );
   };
 
@@ -109,6 +98,10 @@ export function StudentHomePage() {
     e.preventDefault();
     const params = new URLSearchParams();
     if (destinationQuery.trim()) params.set('dest', destinationQuery.trim());
+    if (selectedDest) {
+      params.set('dlat', String(selectedDest.lat));
+      params.set('dlng', String(selectedDest.lng));
+    }
     if (category) params.set('mode', category);
     if (locationState.coords) {
       params.set('olat', String(locationState.coords.lat));
@@ -191,16 +184,15 @@ export function StudentHomePage() {
         </div>
 
         <form onSubmit={handleDestinationSearch} className="flex flex-col sm:flex-row gap-2.5">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-greige-dark absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={destinationQuery}
-              onChange={(e) => setDestinationQuery(e.target.value)}
-              placeholder="Search destination, campus gate, or landmark"
-              className="w-full rounded-full bg-vanilla-light border-[1.5px] border-bordeaux shadow-[2px_2px_0px_#291218] pl-11 pr-4 py-3 text-sm font-medium text-charcoal placeholder:text-greige-dark focus:outline-none focus:ring-2 focus:ring-gold"
-            />
-          </div>
+          <PlaceAutocompleteInput
+            id="home-dest-input"
+            value={destinationQuery}
+            onChange={setDestinationQuery}
+            onSelect={setSelectedDest}
+            pill
+            placeholder="Start typing destination, gate, or landmark..."
+            inputClassName="w-full rounded-full bg-vanilla-light border-[1.5px] border-bordeaux shadow-[2px_2px_0px_#291218] pr-14 py-3 text-sm font-medium text-charcoal placeholder:text-greige-dark focus:outline-none focus:ring-2 focus:ring-gold"
+          />
           <button
             type="submit"
             className="cw-pill-btn bg-gold text-bordeaux hover:bg-vanilla py-3 px-6 shrink-0"

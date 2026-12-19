@@ -16,10 +16,17 @@ function MapAutoAdjust({ boundsPoints, center, zoom }) {
   const map = useMap();
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      map.invalidateSize();
-    }, 150);
-    return () => clearTimeout(timer);
+    const raf = requestAnimationFrame(() => map.invalidateSize());
+    const container = map.getContainer();
+    let observer;
+    if (typeof ResizeObserver !== 'undefined' && container) {
+      observer = new ResizeObserver(() => map.invalidateSize());
+      observer.observe(container);
+    }
+    return () => {
+      cancelAnimationFrame(raf);
+      if (observer) observer.disconnect();
+    };
   }, [map]);
 
   useEffect(() => {
