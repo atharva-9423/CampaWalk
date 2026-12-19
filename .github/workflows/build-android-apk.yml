@@ -6,7 +6,7 @@ on:
       api_base_url:
         description: "Production FastAPI backend URL (e.g. https://your-backend.example.com)"
         required: false
-        default: "http://10.0.2.2:8000"
+        default: "https://campawalk.onrender.com"
 
 jobs:
   build-apk:
@@ -30,7 +30,7 @@ jobs:
       - name: Install frontend dependencies & build web bundle
         working-directory: frontend
         env:
-          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || 'http://10.0.2.2:8000' }}
+          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || 'https://campawalk.onrender.com' }}
           VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
           VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
           VITE_FIREBASE_DATABASE_URL: ${{ secrets.VITE_FIREBASE_DATABASE_URL }}

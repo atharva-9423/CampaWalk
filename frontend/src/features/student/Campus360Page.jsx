@@ -1,13 +1,31 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, Camera, MapPin, Navigation2 } from 'lucide-react';
+import { ArrowLeft, Camera, Compass, MapPin, Navigation2 } from 'lucide-react';
 import { LeafletMapView } from '../../components/LeafletMapView';
-import { PhotoSphereViewer360 } from '../../components/PhotoSphereViewer360';
+import { PhotoSphereViewer360, requestGyroPermission } from '../../components/PhotoSphereViewer360';
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateViews';
 import { api } from '../../services/api';
 import { formatCoords } from '../../utils/formatters';
 import { useLiveRefresh } from '../../hooks/useLiveRefresh';
 
+function useIsDesktop() {
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = (e) => setIsDesktop(e.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  return isDesktop;
+}
+
 export function Campus360Page() {
+  const isDesktop = useIsDesktop();
   const [panoramas, setPanoramas] = useState([]);
   const [panoramaPaths, setPanoramaPaths] = useState([]);
   const [hazards, setHazards] = useState([]);
@@ -15,6 +33,27 @@ export function Campus360Page() {
   const [navHistory, setNavHistory] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [gyroEnabled, setGyroEnabled] = useState(false);
+  const [gyroNote, setGyroNote] = useState('');
+
+  const handleToggleGyro = useCallback(async () => {
+    if (gyroEnabled) {
+      setGyroEnabled(false);
+      setGyroNote('');
+      return;
+    }
+    const perm = await requestGyroPermission();
+    if (perm === 'unsupported') {
+      setGyroNote('Gyroscope is not supported on this device or browser.');
+      return;
+    }
+    if (perm === 'denied') {
+      setGyroNote('Motion sensor permission denied. Enable it in browser settings.');
+      return;
+    }
+    setGyroNote('');
+    setGyroEnabled(true);
+  }, [gyroEnabled]);
 
   const goToPano = useCallback(
     (target, { pushHistory = true } = {}) => {
@@ -77,18 +116,139 @@ export function Campus360Page() {
 
   useLiveRefresh(() => loadData({ silent: true }), { intervalMs: 10000 });
 
+  // Mobile (< lg): Pure edge-to-edge full-screen 360° view with top place capsule + Gyro capsule
+  if (!isDesktop) {
+    if (loading || error || panoramas.length === 0 || !activePano) {
+      return (
+        <div className="min-h-dvh bg-[#F2F1E8] px-4 pt-8 pb-28 flex flex-col justify-center">
+          {loading && <LoadingState message="Loading 360° campus view..." />}
+          {!loading && error && <ErrorState message={error} onRetry={loadData} />}
+          {!loading && !error && panoramas.length === 0 && (
+            <EmptyState
+              icon={Camera}
+              title="No 360° campus views yet"
+              description="Your institution administrator can upload photo spheres from the Campus 360° editor."
+            />
+          )}
+        </div>
+      );
+    }
+
+    return (
+      <div className="fixed inset-0 z-10 h-dvh w-full bg-[#1A1A1A] overflow-hidden">
+        <PhotoSphereViewer360
+          key={activePano.panoId}
+          src={activePano.imageUrl}
+          title={activePano.title}
+          headingOffsetDeg={activePano.headingDeg || 0}
+          initialYaw={activePano.initialYaw ?? 0}
+          initialPitch={activePano.initialPitch ?? 0}
+          hotspots={activePano.hotspots || []}
+          neighbors={activePano.neighbors || []}
+          onNavigateNeighbor={(nid) => {
+            const target = panoramas.find((p) => p.panoId === nid);
+            if (target) goToPano(target);
+          }}
+          gyroEnabled={gyroEnabled}
+          onGyroStatus={setGyroNote}
+          studioMode
+          hideOverlayTitle
+          hideCompass
+          hideBottomControls
+          className="w-full h-full"
+        />
+
+        {/* Top-center capsule showing current place name */}
+        <div className="absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-30 max-w-[88vw]">
+          <div className="inline-flex items-center gap-2 rounded-full bg-[#F2F1E8]/95 border border-[#D7D4C5] pl-3.5 pr-4 py-2 text-[#1A1A1A] max-w-full">
+            {navHistory.length > 0 && (
+              <button
+                type="button"
+                onClick={goBack}
+                className="w-6 h-6 -ml-1.5 rounded-full bg-[#1A1A1A] text-white flex items-center justify-center shrink-0"
+                aria-label="Go back to previous view"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <MapPin className="w-3.5 h-3.5 text-[#6E46F4] shrink-0" />
+            <span className="text-xs font-bold tracking-tight truncate">{activePano.title}</span>
+          </div>
+        </div>
+
+        {/* Optional sensor notice toast right above Gyro capsule */}
+        {gyroNote && (
+          <div className="absolute bottom-[calc(8.75rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-30 max-w-[86vw]">
+            <p className="rounded-full bg-[#1A1A1A]/95 border border-[#D05B50] px-3.5 py-1.5 text-[11px] font-semibold text-white text-center whitespace-normal leading-tight">
+              {gyroNote}
+            </p>
+          </div>
+        )}
+
+        {/* Gyro capsule button positioned just above the floating bottom navigation */}
+        <div className="absolute bottom-[calc(5.5rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-30">
+          <button
+            type="button"
+            onClick={handleToggleGyro}
+            aria-pressed={gyroEnabled}
+            className={`inline-flex items-center gap-2 rounded-full border px-5 py-2.5 text-xs font-bold tracking-wide transition-colors ${
+              gyroEnabled
+                ? 'bg-[#1A1A1A] text-[#F7D15C] border-[#F7D15C]'
+                : 'bg-[#F2F1E8]/95 text-[#1A1A1A] border-[#D7D4C5]'
+            }`}
+          >
+            <Compass className={`w-4 h-4 ${gyroEnabled ? 'text-[#F7D15C]' : 'text-[#6E46F4]'}`} />
+            <span>Gyro</span>
+            <span
+              className={`w-2 h-2 rounded-full ${gyroEnabled ? 'bg-[#C7DE74]' : 'bg-[#B5B1A3]'}`}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Desktop (>= lg): Full interactive 360° tour with 2D campus map and directory
   return (
     <div className="space-y-5 animate-cw-fade">
-      <div>
-        <span className="cw-tag bg-teal-soft text-teal-deep mb-2">Interactive Street View</span>
-        <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-bordeaux">
-          360° Campus Navigation
-        </h1>
-        <p className="text-sm font-medium text-charcoal-light mt-1">
-          Explore campus pathways in 360°. Drag to look around, click floating arrows to move
-          between views, and spot verified road hazards on the map.
-        </p>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <span className="cw-tag bg-teal-soft text-teal-deep mb-2">Interactive Street View</span>
+          <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-bordeaux">
+            360° Campus Navigation
+          </h1>
+          <p className="text-sm font-medium text-charcoal-light mt-1">
+            Explore campus pathways in 360°. Drag to look around, click floating arrows to move
+            between views, and spot verified road hazards on the map.
+          </p>
+        </div>
+        {!loading && !error && activePano && (
+          <button
+            type="button"
+            onClick={handleToggleGyro}
+            aria-pressed={gyroEnabled}
+            className={`shrink-0 inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs font-bold transition-colors ${
+              gyroEnabled
+                ? 'bg-[#1A1A1A] text-[#F7D15C] border-[#1A1A1A]'
+                : 'bg-white text-[#1A1A1A] border-[#D7D4C5] hover:bg-[#F2F1E8]'
+            }`}
+          >
+            <Compass className={`w-4 h-4 ${gyroEnabled ? 'text-[#F7D15C]' : 'text-[#6E46F4]'}`} />
+            <span>Gyro</span>
+            <span
+              className={`w-2 h-2 rounded-full ${gyroEnabled ? 'bg-[#C7DE74]' : 'bg-[#B5B1A3]'}`}
+              aria-hidden="true"
+            />
+          </button>
+        )}
       </div>
+
+      {gyroNote && (
+        <div className="rounded-2xl bg-[#1A1A1A] text-white border border-[#D05B50] px-4 py-2 text-xs font-semibold">
+          {gyroNote}
+        </div>
+      )}
 
       {loading && <LoadingState message="Loading 360° campus tour..." />}
       {!loading && error && <ErrorState message={error} onRetry={loadData} />}
@@ -150,6 +310,8 @@ export function Campus360Page() {
               initialPitch={activePano.initialPitch ?? 0}
               hotspots={activePano.hotspots || []}
               neighbors={activePano.neighbors || []}
+              gyroEnabled={gyroEnabled}
+              onGyroStatus={setGyroNote}
               onNavigateNeighbor={(nid) => {
                 const target = panoramas.find((p) => p.panoId === nid);
                 if (target) goToPano(target);

@@ -21,6 +21,7 @@ export function StudentLayout() {
   const { profile, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const isMobile360 = location.pathname.startsWith('/student/360');
   const mainRef = useRef(null);
   useGsapPageEnter(mainRef, location.pathname);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -127,7 +128,11 @@ export function StudentLayout() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 bg-[#F2F1E8]/95 backdrop-blur-sm border-b border-[#D7D4C5]">
+        <header
+          className={`${
+            isMobile360 ? 'hidden lg:block ' : ''
+          }sticky top-0 z-30 bg-[#F2F1E8]/95 backdrop-blur-sm border-b border-[#D7D4C5]`}
+        >
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
             <div className="lg:hidden">
               <BrandLogo compact />
@@ -163,14 +168,21 @@ export function StudentLayout() {
           </div>
         </header>
 
-        <main ref={mainRef} className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-28 lg:pb-10">
+        <main
+          ref={mainRef}
+          className={
+            isMobile360
+              ? 'flex-1 w-full p-0 lg:max-w-7xl lg:mx-auto lg:px-8 lg:py-6 lg:pb-10'
+              : 'flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-28 lg:pb-10'
+          }
+        >
           <Outlet context={{ refreshNotifications: loadNotifications, unreadCount }} />
         </main>
       </div>
 
       {/* Floating White Pill Bottom Navigation Bar matching Phone 1 */}
       <nav
-        className="lg:hidden fixed bottom-3 inset-x-3 z-30 bg-white border border-[#D7D4C5] rounded-full p-1.5 shadow-nb-md"
+        className="lg:hidden fixed bottom-3 inset-x-3 z-40 bg-white border border-[#D7D4C5] rounded-full p-1.5 shadow-nb-md"
         aria-label="Mobile student navigation"
       >
         <div className="grid grid-cols-5 gap-1">
@@ -205,7 +217,9 @@ export function StudentLayout() {
         onMarkAllRead={handleMarkAllRead}
       />
 
-      <CampaVoiceAssistant />
+      <div className={isMobile360 ? 'hidden lg:block' : ''}>
+        <CampaVoiceAssistant />
+      </div>
     </div>
   );
 }

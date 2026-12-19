@@ -63,7 +63,12 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins_list(self) -> List[str]:
-        return [origin.strip() for origin in self.CORS_ALLOWED_ORIGINS.split(",") if origin.strip()]
+        origins = [origin.strip() for origin in self.CORS_ALLOWED_ORIGINS.split(",") if origin.strip()]
+        # Always allow bundled Capacitor WebView origins for the native Android/iOS APK
+        for mobile_origin in ("https://localhost", "capacitor://localhost"):
+            if mobile_origin not in origins:
+                origins.append(mobile_origin)
+        return origins
 
     @property
     def is_firebase_credentials_configured(self) -> bool:

@@ -36,6 +36,65 @@ function round1(val) {
   return Math.round(val * 10) / 10;
 }
 
+function shortestAngleDelta(target, current) {
+  return ((target - current + 540) % 360) - 180;
+}
+
+/**
+ * Request iOS 13+ DeviceOrientation permission inside a user gesture handler.
+ * Returns 'granted' | 'denied' | 'unsupported'.
+ */
+export async function requestGyroPermission() {
+  if (typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) {
+    return 'unsupported';
+  }
+  const DOE = window.DeviceOrientationEvent;
+  if (typeof DOE.requestPermission === 'function') {
+    try {
+      const result = await DOE.requestPermission();
+      return result === 'granted' ? 'granted' : 'denied';
+    } catch {
+      return 'denied';
+    }
+  }
+  return 'granted';
+}
+
+function getScreenOrientationDeg() {
+  if (typeof window === 'undefined') return 0;
+  if (window.screen?.orientation && typeof window.screen.orientation.angle === 'number') {
+    return window.screen.orientation.angle;
+  }
+  if (typeof window.orientation === 'number') {
+    return window.orientation;
+  }
+  return 0;
+}
+
+const GYRO_Q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+const GYRO_Z_AXIS = new THREE.Vector3(0, 0, 1);
+
+/**
+ * Convert raw W3C DeviceOrientation angles (degrees) into viewer spherical (yaw, pitch).
+ */
+function deviceOrientationToYawPitch(alphaDeg, betaDeg, gammaDeg, screenAngleDeg) {
+  const alpha = THREE.MathUtils.degToRad(alphaDeg || 0);
+  const beta = THREE.MathUtils.degToRad(betaDeg || 0);
+  const gamma = THREE.MathUtils.degToRad(gammaDeg || 0);
+  const orient = THREE.MathUtils.degToRad(screenAngleDeg || 0);
+
+  const euler = new THREE.Euler(beta, alpha, -gamma, 'YXZ');
+  const q = new THREE.Quaternion().setFromEuler(euler);
+  q.multiply(GYRO_Q1);
+  const q0 = new THREE.Quaternion().setFromAxisAngle(GYRO_Z_AXIS, -orient);
+  q.multiply(q0);
+
+  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(q).normalize();
+  const pitch = clampPitch(THREE.MathUtils.radToDeg(Math.asin(Math.max(-1, Math.min(1, fwd.y)))));
+  const yaw = normYaw(THREE.MathUtils.radToDeg(Math.atan2(fwd.z, fwd.x)));
+  return { yaw, pitch };
+}
+
 /**
  * Interactive Three.js 360° Equirectangular Photo Sphere Viewer & Editor Canvas.
  *
@@ -47,7 +106,8 @@ function round1(val) {
  *   2. Exact placed path marks (`hotspots`: [{ hotspotId, targetPanoId, label, yaw, pitch, distanceMeters? }])
  *   3. Fallback bearing-based neighbor markers when no manual `hotspots` exist
  *   4. Studio Editor click-to-place mode (`editorMode`, `placeMode`, `onSphereClick`)
- *   5. Imperative ref methods: `getCameraView()`, `lookAt(yaw, pitch, fov?)`
+ *   5. Optional gyroscope tracking (`gyroEnabled`, `onGyroStatus`)
+ *   6. Imperative ref methods: `getCameraView()`, `lookAt(yaw, pitch, fov?)`
  */
 export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
   {
@@ -69,6 +129,10 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
     onCameraChange = null,
     onTextureInfo = null,
     hideOverlayTitle = false,
+    hideCompass = false,
+    hideBottomControls = false,
+    gyroEnabled = false,
+    onGyroStatus = null,
     studioMode = false,
     className = 'h-[420px] sm:h-[520px]',
   },
@@ -101,6 +165,17 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
     neighbors: [],
     editorMode: false,
     placeMode: false,
+    gyroEnabled: false,
+    gyroActive: false,
+    gyroNeedsRebase: true,
+    gyroBaseLon: 0,
+    gyroBaseLat: 0,
+    gyroBaseSensorYaw: 0,
+    gyroBaseSensorPitch: 0,
+    gyroLastSensorYaw: 0,
+    gyroAccumYawDelta: 0,
+    gyroTargetLon: normYaw(initialYaw),
+    gyroTargetLat: clampPitch(initialPitch),
   });
 
   const callbacksRef = useRef({
@@ -109,6 +184,7 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
     onCameraChange,
     onNavigateNeighbor,
     onTextureInfo,
+    onGyroStatus,
   });
 
   useEffect(() => {
@@ -118,8 +194,9 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
       onCameraChange,
       onNavigateNeighbor,
       onTextureInfo,
+      onGyroStatus,
     };
-  }, [onSphereClick, onSelectHotspot, onCameraChange, onNavigateNeighbor, onTextureInfo]);
+  }, [onSphereClick, onSelectHotspot, onCameraChange, onNavigateNeighbor, onTextureInfo, onGyroStatus]);
 
   useEffect(() => {
     stateRef.current.autoRotate = autoRotate;
@@ -145,6 +222,88 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
       setAutoRotate(false);
     }
   }, [editorMode, placeMode]);
+
+  // Gyroscope orientation tracking (real DeviceOrientationEvent data only)
+  useEffect(() => {
+    const st = stateRef.current;
+    st.gyroEnabled = Boolean(gyroEnabled);
+    st.gyroActive = false;
+    st.gyroNeedsRebase = true;
+
+    if (!gyroEnabled) {
+      callbacksRef.current.onGyroStatus?.('');
+      return undefined;
+    }
+
+    if (typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) {
+      callbacksRef.current.onGyroStatus?.('Gyroscope is not supported on this device or browser.');
+      return undefined;
+    }
+
+    setAutoRotate(false);
+    st.autoRotate = false;
+    let receivedValidSample = false;
+
+    const noSensorTimer = window.setTimeout(() => {
+      if (!receivedValidSample) {
+        callbacksRef.current.onGyroStatus?.('No gyroscope sensor detected on this device.');
+      }
+    }, 1400);
+
+    const onOrientation = (e) => {
+      if (e.alpha == null && e.beta == null && e.gamma == null) return;
+      if (!receivedValidSample) {
+        receivedValidSample = true;
+        window.clearTimeout(noSensorTimer);
+        callbacksRef.current.onGyroStatus?.('');
+      }
+
+      const { yaw, pitch } = deviceOrientationToYawPitch(
+        e.alpha,
+        e.beta,
+        e.gamma,
+        getScreenOrientationDeg()
+      );
+
+      if (st.isDragging) {
+        st.gyroNeedsRebase = true;
+        return;
+      }
+
+      if (st.gyroNeedsRebase || !st.gyroActive) {
+        st.gyroNeedsRebase = false;
+        st.gyroActive = true;
+        st.gyroBaseLon = st.lon;
+        st.gyroBaseLat = st.lat;
+        st.gyroBaseSensorYaw = yaw;
+        st.gyroBaseSensorPitch = pitch;
+        st.gyroLastSensorYaw = yaw;
+        st.gyroAccumYawDelta = 0;
+        st.gyroTargetLon = st.lon;
+        st.gyroTargetLat = st.lat;
+        return;
+      }
+
+      // Unwrap yaw continuously across the 0°/360° boundary
+      const stepYaw = shortestAngleDelta(yaw, st.gyroLastSensorYaw);
+      st.gyroLastSensorYaw = yaw;
+      st.gyroAccumYawDelta += stepYaw;
+
+      const deltaPitch = pitch - st.gyroBaseSensorPitch;
+      st.gyroTargetLon = st.gyroBaseLon + st.gyroAccumYawDelta;
+      st.gyroTargetLat = clampPitch(st.gyroBaseLat + deltaPitch);
+    };
+
+    const eventName = 'ondeviceorientation' in window ? 'deviceorientation' : 'deviceorientationabsolute';
+    window.addEventListener(eventName, onOrientation, true);
+
+    return () => {
+      window.clearTimeout(noSensorTimer);
+      window.removeEventListener(eventName, onOrientation, true);
+      st.gyroActive = false;
+      st.gyroNeedsRebase = true;
+    };
+  }, [gyroEnabled]);
 
   useImperativeHandle(ref, () => ({
     getCameraView: () => ({
@@ -203,6 +362,9 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
     stateRef.current.lon = startYaw;
     stateRef.current.lat = startPitch;
     stateRef.current.fov = 75;
+    stateRef.current.gyroTargetLon = startYaw;
+    stateRef.current.gyroTargetLat = startPitch;
+    stateRef.current.gyroNeedsRebase = true;
     gsap.killTweensOf(stateRef.current);
     setLiveYawPitch({ yaw: round1(startYaw), pitch: round1(startPitch) });
 
@@ -406,7 +568,14 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
       if (disposed) return;
       animId = requestAnimationFrame(animate);
 
-      if (stateRef.current.autoRotate && !stateRef.current.isDragging) {
+      if (stateRef.current.gyroEnabled && stateRef.current.gyroActive && !stateRef.current.isDragging) {
+        // Low-pass damping toward real gyroscope target for silky 60fps rotation
+        const damp = 0.2;
+        stateRef.current.lon += (stateRef.current.gyroTargetLon - stateRef.current.lon) * damp;
+        stateRef.current.lat = clampPitch(
+          stateRef.current.lat + (stateRef.current.gyroTargetLat - stateRef.current.lat) * damp
+        );
+      } else if (stateRef.current.autoRotate && !stateRef.current.isDragging) {
         stateRef.current.lon += 0.08;
       }
 
@@ -587,7 +756,7 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
       )}
 
       {/* Top Overlay: Title + Compass (compact in studioMode) */}
-      {!studioMode && (
+      {!studioMode && (!hideOverlayTitle || !hideCompass) && (
         <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-start justify-between gap-2 z-20">
           {!hideOverlayTitle ? (
             <div className="rounded-xl bg-white/95 border border-greige px-3.5 py-2 text-[#1A1A1A] max-w-[65%]">
@@ -601,23 +770,25 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
             <div />
           )}
 
-          <div className="flex flex-col items-end gap-1.5">
-            <div className="rounded-full bg-white border border-greige px-3 py-1.5 inline-flex items-center gap-1.5 text-xs font-bold text-[#1A1A1A]">
-              <Compass className="w-4 h-4 text-[#6E46F4]" />
-              <span>{degToCompass(viewDeg)}</span>
-              <span className="text-greige-dark font-semibold">{viewDeg}°</span>
-            </div>
-            {editorMode && (
-              <div className="rounded-full bg-[#1A1A1A] px-2.5 py-1 text-[10px] font-bold text-[#F7D15C]">
-                Yaw {liveYawPitch.yaw}° · Pitch {liveYawPitch.pitch}°
+          {!hideCompass && (
+            <div className="flex flex-col items-end gap-1.5">
+              <div className="rounded-full bg-white border border-greige px-3 py-1.5 inline-flex items-center gap-1.5 text-xs font-bold text-[#1A1A1A]">
+                <Compass className="w-4 h-4 text-[#6E46F4]" />
+                <span>{degToCompass(viewDeg)}</span>
+                <span className="text-greige-dark font-semibold">{viewDeg}°</span>
               </div>
-            )}
-          </div>
+              {editorMode && (
+                <div className="rounded-full bg-[#1A1A1A] px-2.5 py-1 text-[10px] font-bold text-[#F7D15C]">
+                  Yaw {liveYawPitch.yaw}° · Pitch {liveYawPitch.pitch}°
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
       {/* Bottom-left live compass chip inside full-screen studioMode */}
-      {studioMode && (
+      {studioMode && !hideCompass && (
         <div className="pointer-events-none absolute bottom-16 left-4 z-20 flex items-center gap-2">
           <div className="rounded-full bg-white border border-[#D7D4C5] px-3 py-1 inline-flex items-center gap-1.5 text-[11px] font-bold text-[#1A1A1A]">
             <Compass className="w-3.5 h-3.5 text-[#6E46F4]" />
@@ -705,6 +876,7 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
         })}
 
       {/* Bottom Controls Bar */}
+      {!hideBottomControls && (
       <div className={`absolute bottom-4 left-4 flex items-center gap-2 z-20 pointer-events-none ${studioMode ? '' : 'right-3 justify-between'}`}>
         <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-vanilla-light/95 border border-greige shadow-nb-sm p-1">
           <button
@@ -753,6 +925,7 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
           {isFullscreen ? 'Exit' : 'Fullscreen'}
         </button>
       </div>
+      )}
 
       {/* Loading / Error Overlays */}
       {loading && (
