@@ -153,6 +153,43 @@ jobs:
               text = text.replace("</application>", components + "\n    </application>", 1)
           manifest.write_text(text, encoding="utf-8")
           PY
+          # 2. Replace Android launcher icons with the circular CAMPA WALK logo
+          python3 -m pip install --quiet pillow || python3 -m pip install --quiet --break-system-packages pillow
+          python3 - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+
+          round_src = Image.open("public/logo-circle.png").convert("RGBA")
+          fg_src = Image.open("public/android-icon-fg.png").convert("RGBA")
+          res_root = Path("android/app/src/main/res")
+
+          densities = {
+              "mipmap-mdpi": (48, 108),
+              "mipmap-hdpi": (72, 162),
+              "mipmap-xhdpi": (96, 216),
+              "mipmap-xxhdpi": (144, 324),
+              "mipmap-xxxhdpi": (192, 432),
+          }
+          for folder, (legacy_px, fg_px) in densities.items():
+              d = res_root / folder
+              if not d.exists():
+                  continue
+              legacy_img = round_src.resize((legacy_px, legacy_px), Image.Resampling.LANCZOS)
+              legacy_img.save(d / "ic_launcher.png")
+              legacy_img.save(d / "ic_launcher_round.png")
+              fg_img = fg_src.resize((fg_px, fg_px), Image.Resampling.LANCZOS)
+              fg_img.save(d / "ic_launcher_foreground.png")
+
+          bg_xml = res_root / "values" / "ic_launcher_background.xml"
+          bg_xml.parent.mkdir(parents=True, exist_ok=True)
+          bg_xml.write_text(
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<resources>\n'
+              '    <color name="ic_launcher_background">#280D12</color>\n'
+              '</resources>\n',
+              encoding="utf-8",
+          )
+          PY
           npx cap sync android
 
       - name: Compile Debug APK with Gradle
