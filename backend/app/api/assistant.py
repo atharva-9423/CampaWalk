@@ -17,6 +17,7 @@ from app.services.routing_service import (
     UnsupportedProfileError,
     fetch_ors_route_with_instructions,
     geocode_place,
+    reverse_geocode_city,
 )
 from app.utils.geo import (
     build_avoid_multipolygon,
@@ -148,20 +149,30 @@ def _strip_wake_prefix(q: str) -> str:
 
 
 def _clean_destination(raw: str) -> str:
-    """Trim leading/trailing Hindi/Marathi/English filler words so geocoding gets the clean place name."""
+    """Trim leading/trailing English/Hindi/Marathi filler words so geocoding gets the clean place name."""
     dest = raw.strip(" .,!?।")
-    dest = re.sub(
-        r"^(?:मुझे|हमें|हमको|मला|आम्हाला|कृपया|plz|please|mujhe|hame|mala|amhala|to|toward|towards|for)\s+",
-        "",
-        dest,
-        flags=re.IGNORECASE,
-    ).strip(" .,!?।")
-    dest = re.sub(
-        r"\s+(?:ले\s*चलो|लेकर\s*चलो|ले\s*जाओ|ले\s*जा|जाना\s*है|जाना|जाये|जाएं|चलो|का\s*रास्ता|का\s*मार्ग|के\s*लिए\s*रास्ता|जाने\s*का\s*रास्ता|जाने\s*का\s*मार्ग|कैसे\s*जाऊं|कैसे\s*जाऊँ|कैसे\s*जाऊ|किधर\s*है|कहाँ\s*है|कहा\s*है|तक\s*पहुंचना\s*है|तक\s*पहुँचना\s*है|की\s*तरफ|तक|पे|पर|को|घेऊन\s*जा|ला\s*घेऊन\s*जा|ला\s*जायचे\s*आहे|ला\s*जायचं\s*आहे|ला\s*जायचे|ला\s*जायचं|ला\s*जायचय|जायचे\s*आहे|जायचं\s*आहे|जायचे|जायचं|जायचय|कसे\s*जाऊ|कसं\s*जायचं|कसा\s*जाऊ|कुठे\s*आहे|पर्यंत\s*ने|पर्यंत\s*पोहोचायचे\s*आहे|कडे\s*ने|कडे\s*जायचे|चा\s*रस्ता|चा\s*मार्ग|दाखवा|सांगा|ने|चल|जा|le\s*chalo|le\s*jao|le\s*ja|jana\s*hai|jana|chalo|ka\s*rasta|ka\s*marg|kaise\s*jau|kaise\s*jaun|kahan\s*hai|kidhar\s*hai|tak|pe|la\s*gheun\s*ja|la\s*jayche\s*aahe|la\s*jayche|la\s*jaych|la\s*jaychay|gheun\s*ja|jayche\s*aahe|jayche|jaych|kase\s*jau|kasa\s*jaych|kuthe\s*ahe|cha\s*rasta|cha\s*marg|dakhva|sanga|please)$",
-        "",
-        dest,
-        flags=re.IGNORECASE,
-    ).strip(" .,!?।")
+    # Strip repeated leading filler words (e.g., "to the nearest ", "the ", "a ", "my ", "मुझे ")
+    for _ in range(3):
+        next_dest = re.sub(
+            r"^(?:मुझे|हमें|हमको|मला|आम्हाला|कृपया|plz|please|mujhe|hame|mala|amhala|the|a|an|my|our|nearest|closest|near|to|toward|towards|for|location|place)\s+",
+            "",
+            dest,
+            flags=re.IGNORECASE,
+        ).strip(" .,!?।")
+        if next_dest == dest:
+            break
+        dest = next_dest
+    # Strip repeated trailing filler / transport / postposition phrases
+    for _ in range(3):
+        next_dest = re.sub(
+            r"\s+(?:from\s+here|right\s+now|now|here|there|today|please|plz|by\s+car|by\s+bike|by\s+bus|on\s+foot|walking|cycling|driving|location|place|area|ले\s*चलो|लेकर\s*चलो|ले\s*जाओ|ले\s*जा|जाना\s*है|जाना|जाये|जाएं|चलो|का\s*रास्ता|का\s*मार्ग|के\s*लिए\s*रास्ता|जाने\s*का\s*रास्ता|जाने\s*का\s*मार्ग|कैसे\s*जाऊं|कैसे\s*जाऊँ|कैसे\s*जाऊ|किधर\s*है|कहाँ\s*है|कहा\s*है|तक\s*पहुंचना\s*है|तक\s*पहुँचना\s*है|की\s*तरफ|तक|पे|पर|को|बताओ|बताइए|दिखाओ|बताना|घेऊन\s*जा|ला\s*घेऊन\s*जा|ला\s*जायचे\s*आहे|ला\s*जायचं\s*आहे|ला\s*जायचे|ला\s*जायचं|ला\s*जायचय|जायचे\s*आहे|जायचं\s*आहे|जायचे|जायचं|जायचय|कसे\s*जाऊ|कसं\s*जायचं|कसा\s*जाऊ|कुठे\s*आहे|पर्यंत\s*ने|पर्यंत\s*पोहोचायचे\s*आहे|कडे\s*ने|कडे\s*जायचे|चा\s*रस्ता|चा\s*मार्ग|दाखवा|सांगा|ने|चल|जा|le\s*chalo|le\s*jao|le\s*ja|jana\s*hai|jana|chalo|ka\s*rasta|ka\s*marg|kaise\s*jau|kaise\s*jaun|kahan\s*hai|kidhar\s*hai|tak|pe|la\s*gheun\s*ja|la\s*jayche\s*aahe|la\s*jayche|la\s*jaych|la\s*jaychay|gheun\s*ja|jayche\s*aahe|jayche|jaych|kase\s*jau|kasa\s*jaych|kuthe\s*ahe|cha\s*rasta|cha\s*marg|dakhva|sanga)$",
+            "",
+            dest,
+            flags=re.IGNORECASE,
+        ).strip(" .,!?।")
+        if next_dest == dest:
+            break
+        dest = next_dest
     dest = re.sub(r"(?:ला|पर्यंत|कडे|मध्ये|वर|च्या|चे|ची)$", "", dest).strip(" .,!?।")
     return dest
 
@@ -518,17 +529,45 @@ async def query_campa_assistant(
         dest_lng = float(home["longitude"])
         dest_label = home.get("label") or _t(lang, "Home", "घर", "घर")
     else:
+        clean_arg = _clean_destination(arg) or arg.strip()
         try:
-            places = await geocode_place(arg, limit=1)
+            city = await reverse_geocode_city(payload.current_lat, payload.current_lng)
+            # Build ordered real-query candidates: city-qualified first for accuracy, then GPS-biased raw
+            candidates: List[str] = []
+            if city and city.lower() not in clean_arg.lower():
+                candidates.append(f"{clean_arg}, {city}")
+            candidates.append(clean_arg)
+            if arg.strip().lower() != clean_arg.lower():
+                candidates.append(arg.strip())
+
+            places: List[Dict[str, Any]] = []
+            for cand in candidates:
+                places = await geocode_place(
+                    cand,
+                    limit=1,
+                    focus_lat=payload.current_lat,
+                    focus_lng=payload.current_lng,
+                    country_codes="in",
+                )
+                if places:
+                    break
+            # Final global fallback without country filter (for rare transliterated names)
+            if not places:
+                places = await geocode_place(
+                    clean_arg,
+                    limit=1,
+                    focus_lat=payload.current_lat,
+                    focus_lng=payload.current_lng,
+                )
         except RoutingServiceError as exc:
             return {
                 "intent": "ERROR",
                 "language": lang,
                 "spoken_reply": _t(
                     lang,
-                    f"I could not look up {arg} right now. {exc}",
-                    f"अभी {arg} को खोज नहीं पा रहा हूँ। कृपया थोड़ी देर बाद प्रयास करें।",
-                    f"सध्या {arg} शोधता येत नाही. कृपया थोड्या वेळाने पुन्हा प्रयत्न करा.",
+                    f"I could not look up {clean_arg} right now. {exc}",
+                    f"अभी {clean_arg} को खोज नहीं पा रहा हूँ। कृपया थोड़ी देर बाद प्रयास करें।",
+                    f"सध्या {clean_arg} शोधता येत नाही. कृपया थोड्या वेळाने पुन्हा प्रयत्न करा.",
                 ),
                 "steps": [],
                 "hazards_ahead": [],
@@ -540,9 +579,9 @@ async def query_campa_assistant(
                 "language": lang,
                 "spoken_reply": _t(
                     lang,
-                    f"I could not find a location called {arg}. Please try a clearer place name.",
-                    f"मुझे {arg} नाम की कोई जगह नहीं मिली। कृपया साफ नाम बताएं।",
-                    f"मला {arg} नावाचे ठिकाण सापडले नाही. कृपया स्पष्ट नाव सांगा.",
+                    f"I could not find a location called {clean_arg}. Please try a clearer place name.",
+                    f"मुझे {clean_arg} नाम की कोई जगह नहीं मिली। कृपया साफ नाम बताएं।",
+                    f"मला {clean_arg} नावाचे ठिकाण सापडले नाही. कृपया स्पष्ट नाव सांगा.",
                 ),
                 "steps": [],
                 "hazards_ahead": [],
@@ -550,7 +589,7 @@ async def query_campa_assistant(
             }
         dest_lat = float(places[0]["lat"])
         dest_lng = float(places[0]["lng"])
-        dest_label = places[0].get("display_name", arg).split(",")[0]
+        dest_label = places[0].get("display_name", clean_arg).split(",")[0]
 
     category = payload.travel_category
     if category is None:

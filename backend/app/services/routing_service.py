@@ -81,10 +81,61 @@ def get_provider_profile_support() -> Dict[str, Any]:
     }
 
 
-async def geocode_place(query: str, limit: int = 5) -> List[Dict[str, Any]]:
-    """Query OpenStreetMap Nominatim for real location results with TTL cache & keep-alive pooling."""
+# In-memory TTL cache for reverse-geocoded city names (keyed by ~5 km grid cell)
+_REVERSE_CITY_TTL_SECONDS = 3600.0
+_reverse_city_cache: Dict[str, Tuple[float, str]] = {}
+
+
+async def reverse_geocode_city(lat: float, lng: float) -> str:
+    """Resolve user's current city/town name via OpenStreetMap Nominatim (cached ~1 hr)."""
+    grid_key = f"{round(lat, 2)}:{round(lng, 2)}"
+    now = time.monotonic()
+    cached = _reverse_city_cache.get(grid_key)
+    if cached and cached[0] > now:
+        return cached[1]
+
+    settings = get_settings()
+    url = f"{settings.GEOCODING_BASE_URL.rstrip('/')}/reverse"
+    params = {"lat": lat, "lon": lng, "format": "jsonv2", "zoom": 10, "addressdetails": 1}
+    headers = {"User-Agent": settings.GEOCODING_USER_AGENT}
+    try:
+        client = get_http_client()
+        resp = await client.get(url, params=params, headers=headers, timeout=8.0)
+        if resp.status_code != 200:
+            return ""
+        addr = (resp.json() or {}).get("address") or {}
+        city = (
+            addr.get("city")
+            or addr.get("town")
+            or addr.get("city_district")
+            or addr.get("state_district")
+            or addr.get("county")
+            or ""
+        ).strip()
+        if len(_reverse_city_cache) >= 128:
+            _reverse_city_cache.pop(next(iter(_reverse_city_cache)), None)
+        _reverse_city_cache[grid_key] = (now + _REVERSE_CITY_TTL_SECONDS, city)
+        return city
+    except httpx.RequestError:
+        return ""
+
+
+async def geocode_place(
+    query: str,
+    limit: int = 5,
+    focus_lat: Optional[float] = None,
+    focus_lng: Optional[float] = None,
+    country_codes: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Query OpenStreetMap Nominatim with optional GPS viewbox bias, TTL cache & keep-alive pooling."""
     normalized = " ".join(query.strip().lower().split())
-    cache_key = f"{limit}:{normalized}"
+    bias_key = (
+        f"{round(focus_lat, 1)},{round(focus_lng, 1)}"
+        if focus_lat is not None and focus_lng is not None
+        else "global"
+    )
+    cc_key = (country_codes or "").lower()
+    cache_key = f"{limit}:{cc_key}:{bias_key}:{normalized}"
     now = time.monotonic()
 
     cached = _geocode_cache.get(cache_key)
@@ -93,12 +144,18 @@ async def geocode_place(query: str, limit: int = 5) -> List[Dict[str, Any]]:
 
     settings = get_settings()
     url = f"{settings.GEOCODING_BASE_URL.rstrip('/')}/search"
-    params = {
+    params: Dict[str, Any] = {
         "q": query.strip(),
         "format": "jsonv2",
         "addressdetails": 0,
         "limit": limit,
     }
+    if country_codes:
+        params["countrycodes"] = country_codes
+    if focus_lat is not None and focus_lng is not None:
+        delta = 0.35  # ~35 km local bias box around user's real GPS
+        params["viewbox"] = f"{focus_lng - delta},{focus_lat + delta},{focus_lng + delta},{focus_lat - delta}"
+        params["bounded"] = 0
     headers = {"User-Agent": settings.GEOCODING_USER_AGENT}
 
     try:
