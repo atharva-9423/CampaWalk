@@ -1,9 +1,13 @@
+from collections import OrderedDict
 import re
 from typing import Any, Dict, List, Optional
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from app.core.config import get_settings
 from app.core.constants import HAZARD_CATEGORY_LABELS, HazardCategory, TravelCategory, VERIFIED_MAP_STATUSES
 from app.core.firebase import FirebaseUnavailableError, require_firebase_db
 from app.core.security import AuthenticatedUser, require_student
@@ -37,6 +41,16 @@ class AssistantQueryRequest(BaseModel):
     current_lng: Optional[float] = Field(None, ge=-180.0, le=180.0)
     travel_category: Optional[TravelCategory] = None
     language: Optional[str] = Field("en-IN", max_length=16)
+
+
+class AssistantTtsRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=1200)
+    language: Optional[str] = Field("en-IN", max_length=16)
+
+
+# Bounded in-memory cache so repeated prompts/alerts are instant and save ElevenLabs quota
+_TTS_CACHE: "OrderedDict[tuple[str, str], bytes]" = OrderedDict()
+_TTS_CACHE_MAX = 40
 
 
 _HAZARD_LABELS_HI = {
@@ -134,46 +148,74 @@ def _strip_wake_prefix(q: str) -> str:
 
 
 def _clean_destination(raw: str) -> str:
-    """Trim trailing Hindi/Marathi/English postpositions so geocoding gets the clean place name."""
+    """Trim leading/trailing Hindi/Marathi/English filler words so geocoding gets the clean place name."""
     dest = raw.strip(" .,!?।")
     dest = re.sub(
-        r"\s+(?:ले\s*चलो|लेकर\s*चलो|ले\s*जाओ|जाना\s*है|चलो|का\s*रास्ता|के\s*लिए\s*रास्ता|तक|घेऊन\s*जा|ला\s*घेऊन\s*जा|ला\s*जायचे\s*आहे|ला\s*जायचे|ला\s*जायचं|जायचे\s*आहे|जायचे|जायचं|पर्यंत\s*ने|कडे\s*ने|चा\s*रस्ता|ने|चल|le\s*chalo|le\s*jao|jana\s*hai|chalo|ka\s*rasta|la\s*gheun\s*ja|la\s*jayche|la\s*jaych|gheun\s*ja|jayche|cha\s*rasta|please)$",
+        r"^(?:मुझे|हमें|हमको|मला|आम्हाला|कृपया|plz|please|mujhe|hame|mala|amhala|to|toward|towards|for)\s+",
         "",
         dest,
         flags=re.IGNORECASE,
     ).strip(" .,!?।")
-    dest = re.sub(r"(?:ला|पर्यंत|कडे)$", "", dest).strip(" .,!?।")
+    dest = re.sub(
+        r"\s+(?:ले\s*चलो|लेकर\s*चलो|ले\s*जाओ|ले\s*जा|जाना\s*है|जाना|जाये|जाएं|चलो|का\s*रास्ता|का\s*मार्ग|के\s*लिए\s*रास्ता|जाने\s*का\s*रास्ता|जाने\s*का\s*मार्ग|कैसे\s*जाऊं|कैसे\s*जाऊँ|कैसे\s*जाऊ|किधर\s*है|कहाँ\s*है|कहा\s*है|तक\s*पहुंचना\s*है|तक\s*पहुँचना\s*है|की\s*तरफ|तक|पे|पर|को|घेऊन\s*जा|ला\s*घेऊन\s*जा|ला\s*जायचे\s*आहे|ला\s*जायचं\s*आहे|ला\s*जायचे|ला\s*जायचं|ला\s*जायचय|जायचे\s*आहे|जायचं\s*आहे|जायचे|जायचं|जायचय|कसे\s*जाऊ|कसं\s*जायचं|कसा\s*जाऊ|कुठे\s*आहे|पर्यंत\s*ने|पर्यंत\s*पोहोचायचे\s*आहे|कडे\s*ने|कडे\s*जायचे|चा\s*रस्ता|चा\s*मार्ग|दाखवा|सांगा|ने|चल|जा|le\s*chalo|le\s*jao|le\s*ja|jana\s*hai|jana|chalo|ka\s*rasta|ka\s*marg|kaise\s*jau|kaise\s*jaun|kahan\s*hai|kidhar\s*hai|tak|pe|la\s*gheun\s*ja|la\s*jayche\s*aahe|la\s*jayche|la\s*jaych|la\s*jaychay|gheun\s*ja|jayche\s*aahe|jayche|jaych|kase\s*jau|kasa\s*jaych|kuthe\s*ahe|cha\s*rasta|cha\s*marg|dakhva|sanga|please)$",
+        "",
+        dest,
+        flags=re.IGNORECASE,
+    ).strip(" .,!?।")
+    dest = re.sub(r"(?:ला|पर्यंत|कडे|मध्ये|वर|च्या|चे|ची)$", "", dest).strip(" .,!?।")
     return dest
 
 
 def _parse_intent(text: str) -> tuple[str, str]:
-    """Deterministic multilingual intent parser (English, Hindi, Marathi + romanized)."""
+    """Deterministic multilingual intent parser (English, Hindi, Marathi + mixed Hinglish/Marathinglish)."""
     q = " ".join(text.strip().lower().split())
     q = _strip_wake_prefix(q)
+    # Strip trailing polite words & punctuation
+    q = re.sub(r"[?.!,।]+$", "", q).strip()
     if not q:
         return "HELP", ""
 
-    # 1) Home intents (EN / HI / MR)
+    # 1) Home intents (EN / HI / MR + natural speech variants)
     home_patterns = [
-        r"\b(go home|take me home|navigate home|route home|back home|head home|way home)\b",
-        r"(घर\s*जाना|घर\s*ले\s*चलो|घर\s*चलो|घर\s*का\s*रास्ता|घर\s*ले\s*जाओ)",
-        r"\b(ghar\s*jana|ghar\s*le\s*chalo|ghar\s*chalo|ghar\s*ka\s*rasta|ghar\s*le\s*jao|ghar\s*leja)\b",
-        r"(घरी\s*जायच|घरी\s*घेऊन\s*जा|घरी\s*ने|घरचा\s*रस्ता|घरी\s*चल)",
-        r"\b(ghari\s*jaych\w*|ghari\s*gheun\s*ja|ghari\s*ne|ghari\s*chal|gharcha\s*rasta)\b",
+        r"\b(go home|take me home|navigate home|route home|back home|head home|way home|my home|to home)\b",
+        r"(घर\s*जाना|घर\s*ले\s*चलो|घर\s*ले\s*जा|घर\s*चलो|घर\s*का\s*रास्ता|घर\s*का\s*मार्ग|घर\s*कैसे\s*जा|घर\s*किधर|मेरा\s*घर|मेरे\s*घर)",
+        r"\b(ghar\s*jana|ghar\s*le\s*chalo|ghar\s*chalo|ghar\s*ka\s*rasta|ghar\s*ka\s*marg|ghar\s*le\s*jao|ghar\s*leja|ghar\s*kaise|mere\s*ghar)\b",
+        r"(घरी\s*जायच|घरी\s*घेऊन\s*जा|घरी\s*ने|घरी\s*न्यायच|घरचा\s*रस्ता|घरचा\s*मार्ग|घरी\s*चल|घरी\s*कसे\s*जा|घरी\s*कसं\s*जा|माझ्या\s*घरी|माझं\s*घर|माझे\s*घर)",
+        r"\b(ghari\s*jaych\w*|ghari\s*gheun\s*ja|ghari\s*ne|ghari\s*chal|gharcha\s*rasta|ghari\s*kas\w*\s*ja|mazhya\s*ghari|majhya\s*ghari)\b",
     ]
     if any(re.search(p, q) for p in home_patterns):
         return "GO_HOME", ""
 
-    # 2) Destination intents (EN / HI / MR)
+    # 2) Hazard check intents (EN / HI / MR — check before generic destination matching)
+    hazard_patterns = [
+        r"\b(hazard|pothole|block|roadblock|obstacle|waterlog|danger|safe|alert|ahead|near me|around me|bad road|broken road)\b",
+        r"(खतर|गड्ढ|जाम|रुकावट|पानी|आगे\s+कोई|सुरक्षित|असुरक्षित|रास्ता\s*बंद|सावधान|खराब\s*सड़क|सड़क\s*कैसी|रास्ता\s*कैसा|रोड\s*कैसा)",
+        r"(धोका|खड्ड|अडथळ|पाणी|पुढे\s+काही|रस्ता\s*बंद|खराब\s*रस्ता|रस्ता\s*कसा|रस्ता\s*चांगला|रोड\s*कसा|धोके)",
+        r"\b(khatr\w*|gaddh\w*|rukawat|paani|rasta\s*band|aage\s+koi|dhok\w*|khadd\w*|adthal\w*|pudhe\s+kahi|surakshit|rasta\s*kasa|rasta\s*changla|road\s*kaisa)\b",
+    ]
+    if any(re.search(p, q) for p in hazard_patterns):
+        return "HAZARDS_AHEAD", ""
+
+    # 3) Help intents (EN / HI / MR)
+    help_patterns = [
+        r"\b(help|what can you do|commands|who are you|madad|madat)\b",
+        r"(मदद|सहायता|मदत|क्या\s*कर\s*सकते|काय\s*करू|कैसे\s*काम\s*करते|कसं\s*वापरायचं)",
+    ]
+    if any(re.search(p, q) for p in help_patterns):
+        return "HELP", ""
+
+    # 4) Destination intents (EN / HI / MR + mixed English place names inside HI/MR sentences)
     dest_patterns = [
-        r"(?:i want to go to|want to go to|take me to|go to|navigate to|route to|directions to|how do i get to|way to|head to|take me)\s+(.+)",
-        r"(?:मुझे|हमें|हमको)\s+(.+?)\s+(?:ले\s*चलो|लेकर\s*चलो|ले\s*जाओ|जाना\s*है|चलो|का\s*रास्ता|के\s*लिए\s*रास्ता|तक)",
-        r"(.+?)\s+(?:ले\s*चलो|लेकर\s*चलो|ले\s*जाओ|जाना\s*है|का\s*रास्ता|के\s*लिए\s*रास्ता)$",
-        r"(?:मला|आम्हाला)\s+(.+?)\s+(?:ला\s*घेऊन\s*जा|ला\s*जायचे\s*आहे|ला\s*जायचे|ला\s*जायचं|घेऊन\s*जा|जायचे|जायचं|पर्यंत\s*ने|कडे\s*ने|चा\s*रस्ता|ने)",
-        r"(.+?)\s+(?:ला\s*घेऊन\s*जा|ला\s*जायचे\s*आहे|ला\s*जायचे|ला\s*जायचं|घेऊन\s*जा|पर्यंत\s*ने|कडे\s*ने|चा\s*रस्ता)$",
-        r"(?:mujhe|hame)\s+(.+?)\s+(?:le\s*chalo|le\s*jao|jana\s*hai|chalo|ka\s*rasta)",
-        r"(?:mala|amhala)\s+(.+?)\s+(?:la\s*gheun\s*ja|la\s*jayche|la\s*jaych|gheun\s*ja|jayche|ne|cha\s*rasta)",
-        r"(.+?)\s+(?:le\s*chalo|le\s*jao|jana\s*hai|ka\s*rasta|la\s*gheun\s*ja|la\s*jayche|la\s*jaych|cha\s*rasta)$",
+        r"(?:i want to go to|want to go to|take me to|go to|navigate to|route to|directions to|how do i get to|way to|head to|take me|show route to|route for|directions for)\s+(.+)",
+        r"(?:मुझे|हमें|हमको)\s+(.+?)\s+(?:ले\s*चलो|लेकर\s*चलो|ले\s*जाओ|ले\s*जा|जाना\s*है|जाना|चलो|का\s*रास्ता|का\s*मार्ग|के\s*लिए\s*रास्ता|तक|कैसे\s*जाऊं|कैसे\s*जाऊ|किधर|की\s*तरफ|पे\s*ले)",
+        r"(.+?)\s+(?:ले\s*चलो|लेकर\s*चलो|ले\s*जाओ|ले\s*जा|जाना\s*है|जाने\s*का\s*रास्ता|का\s*रास्ता(?:\s*(?:बताओ|बताइए|दिखाओ|बताना))?|का\s*मार्ग(?:\s*(?:बताओ|बताइए|दिखाओ|बताना))?|के\s*लिए\s*रास्ता|कैसे\s*जाऊं|कैसे\s*जाऊँ|कैसे\s*जाऊ|किधर\s*है|कहाँ\s*है|कहा\s*है|की\s*तरफ\s*ले\s*चलो|तक\s*पहुंचना\s*है|तक\s*पहुँचना\s*है|चलो)$",
+        r"(?:मला|आम्हाला)\s+(.+?)\s+(?:ला\s*घेऊन\s*जा|ला\s*जायचे|ला\s*जायचं|ला\s*जायचय|घेऊन\s*जा|जायचे|जायचं|जायचय|पर्यंत\s*ने|कडे\s*ने|कडे\s*जायचे|चा\s*रस्ता|चा\s*मार्ग|कसे\s*जाऊ|कसं\s*जायचं|ने|दाखवा)",
+        r"(.+?)\s+(?:ला\s*घेऊन\s*जा|ला\s*जायचे\s*आहे|ला\s*जायचं\s*आहे|ला\s*जायचे|ला\s*जायचं|ला\s*जायचय|घेऊन\s*जा|जायचे\s*आहे|जायचं\s*आहे|जायचे|जायचं|जायचय|कसे\s*जाऊ|कसं\s*जायचं|कसा\s*जाऊ|कुठे\s*आहे|पर्यंत\s*ने|कडे\s*ने|चा\s*रस्ता|चा\s*मार्ग|दाखवा|ने\s*मला)$",
+        r"(?:mujhe|hame)\s+(.+?)\s+(?:le\s*chalo|le\s*jao|le\s*ja|jana\s*hai|jana|chalo|ka\s*rasta|ka\s*marg|kaise\s*jau|tak)",
+        r"(?:mala|amhala)\s+(.+?)\s+(?:la\s*gheun\s*ja|la\s*jaych\w*|gheun\s*ja|jaych\w*|kase\s*jau|kasa\s*jaych\w*|ne|cha\s*rasta|cha\s*marg|dakhva)",
+        r"(.+?)\s+(?:le\s*chalo|le\s*jao|le\s*ja|jana\s*hai|ka\s*rasta|ka\s*marg|kaise\s*jau|kaise\s*jaun|la\s*gheun\s*ja|la\s*jaych\w*|la\s*ja|gheun\s*ja|jaych\w*|kase\s*jau|kasa\s*jaych\w*|cha\s*rasta|cha\s*marg)$",
+        # Handle short direct "destination la / destination tak" commands
+        r"^(.{2,60}?)(?:ला|पर्यंत|कडे)$",
     ]
     for pattern in dest_patterns:
         m = re.search(pattern, q)
@@ -181,26 +223,9 @@ def _parse_intent(text: str) -> tuple[str, str]:
             dest = _clean_destination(m.group(1))
             if not dest:
                 continue
-            if dest in ("home", "my home", "my house", "घर", "घरी", "ghar", "ghari", "माझ्या घरी", "मेरे घर"):
+            if dest in ("home", "my home", "my house", "घर", "घरी", "ghar", "ghari", "माझ्या घरी", "मेरे घर", "माझं घर", "मेरा घर"):
                 return "GO_HOME", ""
             return "GO_DESTINATION", dest
-
-    # 3) Hazard check intents (EN / HI / MR)
-    hazard_patterns = [
-        r"\b(hazard|pothole|block|roadblock|obstacle|waterlog|danger|safe|alert|ahead|near me|around me)\b",
-        r"(खतरा|गड्ढ|जाम|रुकावट|पानी|आगे|सुरक्षित|रास्ता\s*बंद|सावधान|धोका|खड्ड|अडथळा|पाणी|पुढे|रस्ता\s*बंद)",
-        r"\b(khatra|gaddh|rukawat|paani|rasta\s*band|aage|dhoka|khadd|adthala|pudhe|surakshit)\b",
-    ]
-    if any(re.search(p, q) for p in hazard_patterns):
-        return "HAZARDS_AHEAD", ""
-
-    # 4) Help intents (EN / HI / MR)
-    help_patterns = [
-        r"\b(help|what can you do|commands|who are you|madad|madat)\b",
-        r"(मदद|सहायता|मदत|क्या\s*कर\s*सकते|काय\s*करू)",
-    ]
-    if any(re.search(p, q) for p in help_patterns):
-        return "HELP", ""
 
     return "OUT_OF_DOMAIN", q
 
@@ -251,6 +276,72 @@ def save_home_location(
     except FirebaseUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     return {"home": doc}
+
+
+@router.post("/tts")
+async def synthesize_elevenlabs_tts(
+    payload: AssistantTtsRequest,
+    user: AuthenticatedUser = Depends(require_student),
+):
+    """
+    Proxy ElevenLabs Multilingual v2 TTS through the backend so the API key stays private.
+    Returns natural `audio/mpeg` bytes for English, Hindi, and Marathi.
+    """
+    settings = get_settings()
+    if not settings.is_elevenlabs_configured:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "ElevenLabs voice is not configured on the server yet. "
+                "Add ELEVENLABS_API_KEY in backend/.env and Render environment variables."
+            ),
+        )
+
+    text = payload.text.strip()
+    voice_id = settings.ELEVENLABS_VOICE_ID.strip() or "pFZP5JQG7iQjIQuC4Bku"
+    model_id = settings.ELEVENLABS_MODEL_ID.strip() or "eleven_multilingual_v2"
+    cache_key = (voice_id, text)
+
+    cached = _TTS_CACHE.get(cache_key)
+    if cached:
+        _TTS_CACHE.move_to_end(cache_key)
+        return Response(content=cached, media_type="audio/mpeg", headers={"X-TTS-Cache": "hit"})
+
+    url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+    req_body = {
+        "text": text,
+        "model_id": model_id,
+        "voice_settings": {
+            "stability": 0.45,
+            "similarity_boost": 0.80,
+            "style": 0.25,
+            "use_speaker_boost": True,
+        },
+    }
+    headers = {
+        "xi-api-key": settings.ELEVENLABS_API_KEY.strip(),
+        "Content-Type": "application/json",
+        "Accept": "audio/mpeg",
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(url, json=req_body, headers=headers)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Could not reach ElevenLabs TTS: {exc}")
+
+    if resp.status_code != 200 or not resp.content:
+        raise HTTPException(
+            status_code=502,
+            detail=f"ElevenLabs TTS error ({resp.status_code}). Check your API key, voice ID, and quota.",
+        )
+
+    audio_bytes = resp.content
+    _TTS_CACHE[cache_key] = audio_bytes
+    while len(_TTS_CACHE) > _TTS_CACHE_MAX:
+        _TTS_CACHE.popitem(last=False)
+
+    return Response(content=audio_bytes, media_type="audio/mpeg", headers={"X-TTS-Cache": "miss"})
 
 
 @router.post("/query")

@@ -81,7 +81,32 @@ function pickVoiceForLang(lang) {
   );
 }
 
-function speakText(text, muted, lang = 'en-IN') {
+let _activeAudio = null;
+let _activeAudioUrl = '';
+
+function stopActiveSpeech() {
+  if (_activeAudio) {
+    try {
+      _activeAudio.pause();
+    } catch {
+      // ignore
+    }
+    _activeAudio = null;
+  }
+  if (_activeAudioUrl) {
+    URL.revokeObjectURL(_activeAudioUrl);
+    _activeAudioUrl = '';
+  }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function speakDeviceFallback(text, muted, lang = 'en-IN') {
   if (muted || typeof window === 'undefined' || !('speechSynthesis' in window) || !text) return;
   try {
     window.speechSynthesis.cancel();
@@ -95,6 +120,45 @@ function speakText(text, muted, lang = 'en-IN') {
   } catch {
     // ignore speech engine unavailability
   }
+}
+
+async function speakText(text, muted, lang = 'en-IN', onProviderStatus = null) {
+  if (muted || !text) return;
+  stopActiveSpeech();
+  try {
+    const blob = await api.synthesizeAssistantVoice({ text, language: lang });
+    if (blob && blob.size > 256) {
+      const url = URL.createObjectURL(blob);
+      _activeAudioUrl = url;
+      const audio = new Audio(url);
+      _activeAudio = audio;
+      audio.onended = () => {
+        if (_activeAudioUrl === url) {
+          URL.revokeObjectURL(url);
+          _activeAudioUrl = '';
+          _activeAudio = null;
+        }
+      };
+      audio.onerror = () => {
+        if (_activeAudioUrl === url) {
+          URL.revokeObjectURL(url);
+          _activeAudioUrl = '';
+          _activeAudio = null;
+        }
+        speakDeviceFallback(text, muted, lang);
+      };
+      onProviderStatus?.('elevenlabs');
+      await audio.play();
+      return;
+    }
+  } catch (err) {
+    if (err?.status === 503) {
+      onProviderStatus?.('fallback_unconfigured');
+    } else {
+      onProviderStatus?.('fallback_error');
+    }
+  }
+  speakDeviceFallback(text, muted, lang);
 }
 
 function getNativeCampaPlugin() {
@@ -121,6 +185,7 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
   const [nativeWakeActive, setNativeWakeActive] = useState(false);
   const [isDefaultAssistant, setIsDefaultAssistant] = useState(false);
   const [permStatus, setPermStatus] = useState({ microphone: null, location: null, overlay: null });
+  const [voiceProvider, setVoiceProvider] = useState('checking'); // 'elevenlabs' | 'fallback_unconfigured' | 'fallback_error' | 'checking'
   const [statusNote, setStatusNote] = useState('');
 
   const recRef = useRef(null);
@@ -213,6 +278,16 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
       .getHomeLocation()
       .then((res) => setHome(res?.home || null))
       .catch(() => {});
+    fetch(`${API_BASE}/api/v1/health`)
+      .then((r) => r.json())
+      .then((j) => {
+        setVoiceProvider(
+          j?.integrations?.voice_tts?.elevenlabs_configured
+            ? 'elevenlabs'
+            : 'fallback_unconfigured'
+        );
+      })
+      .catch(() => {});
   }, [syncOnly, embedded, open, syncNativeAuth]);
 
   const sendCommand = useCallback(
@@ -237,11 +312,11 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
           setActiveRoute(res.route || null);
           spokenStepsRef.current.clear();
           spokenHazardsRef.current.clear();
-          speakText(res.spoken_reply, muted, language);
+          speakText(res.spoken_reply, muted, language, setVoiceProvider);
         } catch (err) {
           const msg = err.message || 'Could not reach the Campa voice assistant backend.';
           setReply(msg);
-          speakText(msg, muted, language);
+          speakText(msg, muted, language, setVoiceProvider);
         } finally {
           setThinking(false);
         }
@@ -485,7 +560,21 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`rounded-full px-3 py-1 text-[10px] font-bold ${
+                voiceProvider === 'elevenlabs'
+                  ? 'bg-[#C7DE74] text-[#1A1A1A]'
+                  : 'bg-[#FCF1C9] text-[#1A1A1A]'
+              }`}
+              title={
+                voiceProvider === 'elevenlabs'
+                  ? 'Natural multilingual voice via ElevenLabs'
+                  : 'Add ELEVENLABS_API_KEY in backend/.env and Render to enable ElevenLabs voice'
+              }
+            >
+              {voiceProvider === 'elevenlabs' ? 'Voice: ElevenLabs' : 'Voice: Device Fallback'}
+            </span>
             {nativePlugin && (
               <span
                 className={`rounded-full px-3 py-1 text-[11px] font-bold ${
@@ -500,7 +589,7 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
             <button
               type="button"
               onClick={() => {
-                if (!muted && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+                if (!muted) stopActiveSpeech();
                 setMuted((m) => !m);
               }}
               className="w-9 h-9 rounded-full bg-[#F2F1E8] border border-[#D7D4C5] text-[#1A1A1A] flex items-center justify-center hover:bg-[#F7D15C] transition-colors"

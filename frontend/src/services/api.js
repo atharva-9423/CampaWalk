@@ -224,4 +224,24 @@ export const api = {
       method: 'POST',
       body: payload,
     }),
+  synthesizeAssistantVoice: async (payload) => {
+    const headers = await getAuthHeaders(true);
+    headers.Accept = 'audio/mpeg';
+    const resp = await fetch(`${V1}/assistant/tts`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) {
+      let detail = `TTS failed (${resp.status})`;
+      try {
+        const j = await resp.json();
+        if (j?.detail) detail = j.detail;
+      } catch {
+        // ignore non-json error body
+      }
+      throw new ApiError(detail, resp.status);
+    }
+    return resp.blob();
+  },
 };

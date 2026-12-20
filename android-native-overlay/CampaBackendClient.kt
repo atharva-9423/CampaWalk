@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -13,6 +15,8 @@ import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
@@ -64,7 +68,121 @@ object CampaBackendClient {
     const val LANG_MR = "mr-IN"
 
     private val executor = Executors.newSingleThreadExecutor()
+    private val ttsExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var activePlayer: MediaPlayer? = null
+
+    fun stopSpeaking() {
+        mainHandler.post {
+            try {
+                activePlayer?.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                activePlayer?.release()
+            } catch (_: Exception) {
+            }
+            activePlayer = null
+        }
+    }
+
+    /**
+     * Synthesize natural multilingual speech via backend ElevenLabs proxy (`POST /api/v1/assistant/tts`).
+     * Falls back seamlessly via `onFallback()` if ELEVENLABS_API_KEY is not configured or network fails.
+     */
+    fun speakWithElevenLabs(context: Context, text: String, onFallback: () -> Unit) {
+        val cleaned = text.trim()
+        if (cleaned.isBlank()) return
+        val appCtx = context.applicationContext
+        val apiBase = getApiBase(appCtx)
+        val idToken = getIdToken(appCtx)
+        val lang = getLanguage(appCtx)
+
+        if (idToken.isBlank()) {
+            mainHandler.post { onFallback() }
+            return
+        }
+
+        ttsExecutor.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                val url = URL("$apiBase/api/v1/assistant/tts")
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 10000
+                    readTimeout = 20000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Accept", "audio/mpeg")
+                    setRequestProperty("Authorization", "Bearer $idToken")
+                }
+
+                val payload = JSONObject().apply {
+                    put("text", cleaned)
+                    put("language", lang)
+                }
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                    writer.write(payload.toString())
+                    writer.flush()
+                }
+
+                if (conn.responseCode !in 200..299) {
+                    mainHandler.post { onFallback() }
+                    return@execute
+                }
+
+                val outFile = File(appCtx.cacheDir, "campa_tts_${System.currentTimeMillis()}.mp3")
+                conn.inputStream.use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                if (outFile.length() < 256L) {
+                    outFile.delete()
+                    mainHandler.post { onFallback() }
+                    return@execute
+                }
+
+                mainHandler.post {
+                    try {
+                        activePlayer?.release()
+                        activePlayer = MediaPlayer().apply {
+                            setAudioAttributes(
+                                AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                    .build()
+                            )
+                            setDataSource(outFile.absolutePath)
+                            setOnCompletionListener { mp ->
+                                mp.release()
+                                outFile.delete()
+                                if (activePlayer === mp) activePlayer = null
+                            }
+                            setOnErrorListener { mp, _, _ ->
+                                mp.release()
+                                outFile.delete()
+                                if (activePlayer === mp) activePlayer = null
+                                onFallback()
+                                true
+                            }
+                            prepare()
+                            start()
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "MediaPlayer playback failed, falling back to device TTS", e)
+                        outFile.delete()
+                        onFallback()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "ElevenLabs TTS unavailable, falling back to device TTS: ${e.message}")
+                mainHandler.post { onFallback() }
+            } finally {
+                conn?.disconnect()
+            }
+        }
+    }
 
     fun saveAuth(context: Context, apiBaseUrl: String?, idToken: String?, language: String? = null) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

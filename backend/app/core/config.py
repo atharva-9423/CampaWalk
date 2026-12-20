@@ -56,6 +56,11 @@ class Settings(BaseSettings):
     AI_IMAGE_DETECTOR_MODEL: str = "Ateeqq/ai-vs-human-image-detector"
     AI_IMAGE_REJECT_THRESHOLD: float = 0.72
 
+    # Optional ElevenLabs Multilingual TTS (English / Hindi / Marathi natural voice)
+    ELEVENLABS_API_KEY: str = ""
+    ELEVENLABS_VOICE_ID: str = "pFZP5JQG7iQjIQuC4Bku"  # Lily (clean multilingual) — override via env
+    ELEVENLABS_MODEL_ID: str = "eleven_multilingual_v2"
+
     # Rate Limiting
     RATE_LIMIT_DEFAULT: str = "60/minute"
     RATE_LIMIT_AUTH: str = "10/minute"
@@ -90,6 +95,10 @@ class Settings(BaseSettings):
         if provider == "osrm":
             return bool(self.OSRM_BASE_URL.strip())
         return False
+
+    @property
+    def is_elevenlabs_configured(self) -> bool:
+        return bool(self.ELEVENLABS_API_KEY.strip())
 
 
 @lru_cache(maxsize=1)

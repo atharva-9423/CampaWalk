@@ -69,9 +69,13 @@ class CampaOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
     }
 
     private fun speak(text: String) {
-        if (!ttsReady || text.isBlank()) return
-        tts?.language = CampaBackendClient.getLocale(CampaBackendClient.getLanguage(this))
-        tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "campa_nav_${System.currentTimeMillis()}")
+        if (text.isBlank()) return
+        CampaBackendClient.speakWithElevenLabs(this, text) {
+            if (ttsReady) {
+                tts?.language = CampaBackendClient.getLocale(CampaBackendClient.getLanguage(this))
+                tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "campa_nav_${System.currentTimeMillis()}")
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

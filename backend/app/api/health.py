@@ -29,6 +29,11 @@ def health_check():
                 "mode": RiskModelMetadata.MODE,
                 "ml_model_trained": RiskModelMetadata.ML_MODEL_TRAINED,
             },
+            "voice_tts": {
+                "provider": "elevenlabs" if settings.is_elevenlabs_configured else "device_fallback",
+                "elevenlabs_configured": settings.is_elevenlabs_configured,
+                "model": settings.ELEVENLABS_MODEL_ID,
+            },
         },
         "configuration_notices": _collect_notices(fb_status, settings),
     }
