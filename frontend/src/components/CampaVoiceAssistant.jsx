@@ -124,7 +124,7 @@ function speakDeviceFallback(text, muted, lang = 'en-IN') {
   }
 }
 
-async function speakText(text, muted, lang = 'en-IN', onProviderStatus = null) {
+async function speakText(text, muted, lang = 'en-IN', onProviderStatus = null, onTtsError = null) {
   if (muted || !text) return;
   stopActiveSpeech();
   try {
@@ -147,17 +147,21 @@ async function speakText(text, muted, lang = 'en-IN', onProviderStatus = null) {
           _activeAudioUrl = '';
           _activeAudio = null;
         }
+        onTtsError?.('Audio playback failed in browser; fell back to device voice.');
         speakDeviceFallback(text, muted, lang);
       };
       onProviderStatus?.('elevenlabs');
+      onTtsError?.('');
       await audio.play();
       return;
     }
   } catch (err) {
     if (err?.status === 503) {
       onProviderStatus?.('fallback_unconfigured');
+      onTtsError?.('ELEVENLABS_API_KEY is not set on this backend yet.');
     } else {
       onProviderStatus?.('fallback_error');
+      onTtsError?.(err?.message || 'ElevenLabs TTS failed; using device voice.');
     }
   }
   speakDeviceFallback(text, muted, lang);
@@ -190,6 +194,7 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
   const [isDefaultAssistant, setIsDefaultAssistant] = useState(false);
   const [permStatus, setPermStatus] = useState({ microphone: null, location: null, overlay: null });
   const [voiceProvider, setVoiceProvider] = useState('checking'); // 'elevenlabs' | 'fallback_unconfigured' | 'fallback_error' | 'checking'
+  const [ttsErrorNote, setTtsErrorNote] = useState('');
   const [statusNote, setStatusNote] = useState('');
 
   const recRef = useRef(null);
@@ -325,11 +330,11 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
           spokenStepsRef.current.clear();
           spokenHazardsRef.current.clear();
           currentStepIdxRef.current = 0;
-          speakText(res.spoken_reply, muted, language, setVoiceProvider);
+          speakText(res.spoken_reply, muted, language, setVoiceProvider, setTtsErrorNote);
         } catch (err) {
           const msg = err.message || 'Could not reach the Campa voice assistant backend.';
           setReply(msg);
-          speakText(msg, muted, language, setVoiceProvider);
+          speakText(msg, muted, language, setVoiceProvider, setTtsErrorNote);
         } finally {
           setThinking(false);
         }
@@ -403,7 +408,7 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
               ? 'तुम्ही तुमच्या गंतव्यस्थानी पोहोचला आहात.'
               : 'You have arrived at your destination.';
           setReply(doneMsg);
-          speakText(doneMsg, muted, language, setVoiceProvider);
+          speakText(doneMsg, muted, language, setVoiceProvider, setTtsErrorNote);
           return;
         }
 
@@ -416,7 +421,7 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
               ? `${Math.round(dist)} मीटरवर, ${st.instruction}.${secondTurnNote}`
               : `In ${Math.round(dist)} meters, ${st.instruction}.${secondTurnNote}`;
           setReply(preCue);
-          speakText(preCue, muted, language, setVoiceProvider);
+          speakText(preCue, muted, language, setVoiceProvider, setTtsErrorNote);
         } else if (dist <= 35 && !spokenStepsRef.current.has(idx)) {
           spokenStepsRef.current.add(idx);
           currentStepIdxRef.current = idx + 1;
@@ -427,7 +432,7 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
               ? `आता: ${st.instruction}.${secondTurnNote}`
               : `Now: ${st.instruction}.${secondTurnNote}`;
           setReply(cue);
-          speakText(cue, muted, language, setVoiceProvider);
+          speakText(cue, muted, language, setVoiceProvider, setTtsErrorNote);
         }
       },
       () => {},
@@ -792,6 +797,11 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
         </div>
 
         {/* Status Feedback */}
+        {ttsErrorNote && (
+          <p className="rounded-2xl bg-[#F8E3E0] border border-[#D05B50]/40 px-3.5 py-2 text-xs font-bold text-[#872E26]">
+            {ttsErrorNote}
+          </p>
+        )}
         {statusNote && (
           <p className="rounded-2xl bg-[#EDE8FE] px-3.5 py-2 text-xs font-bold text-[#4A28B8]">
             {statusNote}

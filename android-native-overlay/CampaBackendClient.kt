@@ -127,6 +127,10 @@ object CampaBackendClient {
                 }
 
                 if (conn.responseCode !in 200..299) {
+                    val errText = try {
+                        conn.errorStream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() } } ?: ""
+                    } catch (_: Exception) { "" }
+                    Log.e(TAG, "ElevenLabs TTS failed HTTP ${conn.responseCode}: ${errText.take(240)}")
                     mainHandler.post { onFallback() }
                     return@execute
                 }

@@ -619,9 +619,23 @@ async def synthesize_elevenlabs_tts(
         raise HTTPException(status_code=502, detail=f"Could not reach ElevenLabs TTS: {exc}")
 
     if resp.status_code != 200 or not resp.content:
+        el_msg = ""
+        try:
+            j = resp.json()
+            d = j.get("detail")
+            if isinstance(d, dict):
+                el_msg = str(d.get("message") or d.get("status") or "")
+            elif isinstance(d, str):
+                el_msg = d
+        except Exception:
+            el_msg = (resp.text or "")[:180]
         raise HTTPException(
             status_code=502,
-            detail=f"ElevenLabs TTS error ({resp.status_code}). Check your API key, voice ID, and quota.",
+            detail=(
+                f"ElevenLabs HTTP {resp.status_code}: {el_msg}"
+                if el_msg
+                else f"ElevenLabs TTS error ({resp.status_code}). Check your API key, voice ID, and quota."
+            ),
         )
 
     audio_bytes = resp.content
