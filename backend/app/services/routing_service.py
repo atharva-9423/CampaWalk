@@ -97,7 +97,10 @@ async def reverse_geocode_city(lat: float, lng: float) -> str:
     settings = get_settings()
     url = f"{settings.GEOCODING_BASE_URL.rstrip('/')}/reverse"
     params = {"lat": lat, "lon": lng, "format": "jsonv2", "zoom": 10, "addressdetails": 1}
-    headers = {"User-Agent": settings.GEOCODING_USER_AGENT}
+    headers = {
+        "User-Agent": settings.GEOCODING_USER_AGENT,
+        "Accept-Language": "en",
+    }
     try:
         client = get_http_client()
         resp = await client.get(url, params=params, headers=headers, timeout=8.0)
@@ -112,6 +115,9 @@ async def reverse_geocode_city(lat: float, lng: float) -> str:
             or addr.get("county")
             or ""
         ).strip()
+        # Normalize e.g. "Nagpur City" -> "Nagpur" for cleaner OSM road matching
+        if city.lower().endswith(" city") and len(city) > 6:
+            city = city[:-5].strip()
         if len(_reverse_city_cache) >= 128:
             _reverse_city_cache.pop(next(iter(_reverse_city_cache)), None)
         _reverse_city_cache[grid_key] = (now + _REVERSE_CITY_TTL_SECONDS, city)
@@ -156,7 +162,10 @@ async def geocode_place(
         delta = 0.35  # ~35 km local bias box around user's real GPS
         params["viewbox"] = f"{focus_lng - delta},{focus_lat + delta},{focus_lng + delta},{focus_lat - delta}"
         params["bounded"] = 0
-    headers = {"User-Agent": settings.GEOCODING_USER_AGENT}
+    headers = {
+        "User-Agent": settings.GEOCODING_USER_AGENT,
+        "Accept-Language": "en",
+    }
 
     try:
         client = get_http_client()

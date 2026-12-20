@@ -148,13 +148,150 @@ def _strip_wake_prefix(q: str) -> str:
     return out
 
 
+_GENERIC_PLACE_WORDS_HI_MR = {
+    "रोड": "road",
+    "मार्ग": "road",
+    "रस्ता": "road",
+    "रेल्वे": "railway",
+    "रेलवे": "railway",
+    "स्टेशन": "station",
+    "कॉलेज": "college",
+    "महाविद्यालय": "college",
+    "हॉस्पिटल": "hospital",
+    "अस्पताल": "hospital",
+    "मार्केट": "market",
+    "बाजार": "bazaar",
+    "चौक": "chowk",
+    "स्क्वेअर": "square",
+    "सर्कल": "circle",
+    "नगर": "nagar",
+    "पेठ": "peth",
+    "एअरपोर्ट": "airport",
+    "एयरपोर्ट": "airport",
+    "बस": "bus",
+    "स्टॉप": "stop",
+    "मेट्रो": "metro",
+    "गार्डन": "garden",
+    "पार्क": "park",
+    "गेट": "gate",
+    "मॉल": "mall",
+    "मंदिर": "temple",
+    "हॉटेल": "hotel",
+    "होटल": "hotel",
+    "स्कूल": "school",
+    "शाळा": "school",
+    "बँक": "bank",
+    "बैंक": "bank",
+    "कॅम्पस": "campus",
+    "कैंपस": "campus",
+    "पॅलोटी": "pallotti",
+    "पलोटी": "pallotti",
+    "वर्धा": "wardha",
+    "सीताबर्डी": "sitabuldi",
+    "नागपूर": "nagpur",
+    "नागपुर": "nagpur",
+}
+
+_DEVA_CONSONANTS = {
+    "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "ng",
+    "च": "ch", "छ": "chh", "ज": "j", "झ": "jh", "ञ": "ny",
+    "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n",
+    "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n",
+    "प": "p", "फ": "ph", "ब": "b", "भ": "bh", "म": "m",
+    "य": "y", "र": "r", "ल": "l", "ळ": "l", "व": "v",
+    "श": "sh", "ष": "sh", "स": "s", "ह": "h",
+    "क़": "q", "ख़": "kh", "ग़": "gh", "ज़": "z", "ड़": "r", "ढ़": "rh", "फ़": "f",
+}
+_DEVA_VOWELS = {
+    "अ": "a", "आ": "a", "इ": "i", "ई": "i", "उ": "u", "ऊ": "u",
+    "ऋ": "ri", "ए": "e", "ऐ": "ai", "ऑ": "o", "ओ": "o", "औ": "au",
+}
+_DEVA_MATRAS = {
+    "ा": "a", "ि": "i", "ी": "i", "ु": "u", "ू": "u",
+    "ृ": "ri", "े": "e", "ै": "ai", "ॉ": "o", "ो": "o", "ौ": "au",
+}
+
+
+def _devanagari_word_to_latin(word: str) -> str:
+    if word in _GENERIC_PLACE_WORDS_HI_MR:
+        return _GENERIC_PLACE_WORDS_HI_MR[word]
+    if not re.search(r"[\u0900-\u097F]", word):
+        return word
+
+    chars = list(word)
+    out: List[str] = []
+    n = len(chars)
+    i = 0
+    while i < n:
+        ch = chars[i]
+        # Handle nukta digraphs
+        if i + 1 < n and chars[i + 1] == "़" and (ch + "़") in _DEVA_CONSONANTS:
+            cons = _DEVA_CONSONANTS[ch + "़"]
+            i += 2
+        elif ch in _DEVA_CONSONANTS:
+            cons = _DEVA_CONSONANTS[ch]
+            i += 1
+        elif ch in _DEVA_VOWELS:
+            out.append(_DEVA_VOWELS[ch])
+            i += 1
+            continue
+        elif ch in ("ं", "ँ"):
+            out.append("n")
+            i += 1
+            continue
+        elif ch == "ः":
+            out.append("h")
+            i += 1
+            continue
+        elif ch == "्":
+            i += 1
+            continue
+        else:
+            out.append(ch)
+            i += 1
+            continue
+
+        out.append(cons)
+        if i < n and chars[i] == "्":
+            i += 1
+        elif i < n and chars[i] in _DEVA_MATRAS:
+            out.append(_DEVA_MATRAS[chars[i]])
+            i += 1
+        elif i < n and chars[i] in ("ं", "ँ"):
+            out.append("an")
+            i += 1
+        elif i < n:
+            out.append("a")
+    return "".join(out)
+
+
+def _transliterate_place_candidates(text: str) -> List[str]:
+    """Produce ordered search variants so Devanagari street names match English OSM indexes."""
+    if not re.search(r"[\u0900-\u097F]", text):
+        return []
+    words = text.strip().split()
+    latin = " ".join(_devanagari_word_to_latin(w) for w in words).strip()
+    out: List[str] = []
+    if latin:
+        out.append(latin)
+        # In Indian English OSM naming, 'v' and 'w' are frequently swapped (e.g., Vardha -> Wardha)
+        w_variant = re.sub(r"\bv", "w", latin)
+        if w_variant != latin:
+            out.append(w_variant)
+    return out
+
+
+# Cache resolved ElevenLabs voice name -> voice_id
+_VOICE_NAME_CACHE: Dict[str, str] = {}
+
+
 def _clean_destination(raw: str) -> str:
     """Trim leading/trailing English/Hindi/Marathi filler words so geocoding gets the clean place name."""
     dest = raw.strip(" .,!?।")
     # Strip repeated leading filler words (e.g., "to the nearest ", "the ", "a ", "my ", "मुझे ")
     for _ in range(3):
         next_dest = re.sub(
-            r"^(?:मुझे|हमें|हमको|मला|आम्हाला|कृपया|plz|please|mujhe|hame|mala|amhala|the|a|an|my|our|nearest|closest|near|to|toward|towards|for|location|place)\s+",
+            r"^(?:मुझे|हमें|हमको|मला|आम्हाला|कृपया|plz|please|mujhe\w*|mujhko|hame\w*|humko|mala|amhala|the|a|an|my|our|nearest|closest|near|to|toward|towards|for|location|place)\s+",
             "",
             dest,
             flags=re.IGNORECASE,
@@ -222,7 +359,7 @@ def _parse_intent(text: str) -> tuple[str, str]:
         r"(.+?)\s+(?:ले\s*चलो|लेकर\s*चलो|ले\s*जाओ|ले\s*जा|जाना\s*है|जाने\s*का\s*रास्ता|का\s*रास्ता(?:\s*(?:बताओ|बताइए|दिखाओ|बताना))?|का\s*मार्ग(?:\s*(?:बताओ|बताइए|दिखाओ|बताना))?|के\s*लिए\s*रास्ता|कैसे\s*जाऊं|कैसे\s*जाऊँ|कैसे\s*जाऊ|किधर\s*है|कहाँ\s*है|कहा\s*है|की\s*तरफ\s*ले\s*चलो|तक\s*पहुंचना\s*है|तक\s*पहुँचना\s*है|चलो)$",
         r"(?:मला|आम्हाला)\s+(.+?)\s+(?:ला\s*घेऊन\s*जा|ला\s*जायचे|ला\s*जायचं|ला\s*जायचय|घेऊन\s*जा|जायचे|जायचं|जायचय|पर्यंत\s*ने|कडे\s*ने|कडे\s*जायचे|चा\s*रस्ता|चा\s*मार्ग|कसे\s*जाऊ|कसं\s*जायचं|ने|दाखवा)",
         r"(.+?)\s+(?:ला\s*घेऊन\s*जा|ला\s*जायचे\s*आहे|ला\s*जायचं\s*आहे|ला\s*जायचे|ला\s*जायचं|ला\s*जायचय|घेऊन\s*जा|जायचे\s*आहे|जायचं\s*आहे|जायचे|जायचं|जायचय|कसे\s*जाऊ|कसं\s*जायचं|कसा\s*जाऊ|कुठे\s*आहे|पर्यंत\s*ने|कडे\s*ने|चा\s*रस्ता|चा\s*मार्ग|दाखवा|ने\s*मला)$",
-        r"(?:mujhe|hame)\s+(.+?)\s+(?:le\s*chalo|le\s*jao|le\s*ja|jana\s*hai|jana|chalo|ka\s*rasta|ka\s*marg|kaise\s*jau|tak)",
+        r"(?:mujhe\w*|mujhko|hame\w*|humko)\s+(.+?)\s+(?:le\s*chalo|le\s*jao|le\s*ja|jana\s*hai|jana|chalo|ka\s*rasta|ka\s*marg|kaise\s*jau|tak)",
         r"(?:mala|amhala)\s+(.+?)\s+(?:la\s*gheun\s*ja|la\s*jaych\w*|gheun\s*ja|jaych\w*|kase\s*jau|kasa\s*jaych\w*|ne|cha\s*rasta|cha\s*marg|dakhva)",
         r"(.+?)\s+(?:le\s*chalo|le\s*jao|le\s*ja|jana\s*hai|ka\s*rasta|ka\s*marg|kaise\s*jau|kaise\s*jaun|la\s*gheun\s*ja|la\s*jaych\w*|la\s*ja|gheun\s*ja|jaych\w*|kase\s*jau|kasa\s*jaych\w*|cha\s*rasta|cha\s*marg)$",
         # Handle short direct "destination la / destination tak" commands
@@ -423,8 +560,34 @@ async def synthesize_elevenlabs_tts(
         )
 
     text = payload.text.strip()
-    voice_id = settings.ELEVENLABS_VOICE_ID.strip() or "pFZP5JQG7iQjIQuC4Bku"
+    raw_voice = settings.ELEVENLABS_VOICE_ID.strip() or "pFZP5JQG7iQjIQuC4Bku"
     model_id = settings.ELEVENLABS_MODEL_ID.strip() or "eleven_multilingual_v2"
+    api_key = settings.ELEVENLABS_API_KEY.strip()
+
+    # Allow configuring ELEVENLABS_VOICE_ID by either 20-char ID OR display name (e.g. "Bunty - Angry Young Man")
+    voice_id = raw_voice
+    if " " in raw_voice or "-" in raw_voice or len(raw_voice) < 15:
+        cached_vid = _VOICE_NAME_CACHE.get(raw_voice.lower())
+        if cached_vid:
+            voice_id = cached_vid
+        else:
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    vresp = await client.get(
+                        "https://api.elevenlabs.io/v1/voices",
+                        headers={"xi-api-key": api_key},
+                    )
+                if vresp.status_code == 200:
+                    target = raw_voice.lower()
+                    for v in (vresp.json() or {}).get("voices") or []:
+                        name = str(v.get("name") or "").lower()
+                        if target == name or target in name:
+                            voice_id = str(v.get("voice_id") or raw_voice)
+                            _VOICE_NAME_CACHE[target] = voice_id
+                            break
+            except httpx.HTTPError:
+                pass
+
     cache_key = (voice_id, text)
 
     cached = _TTS_CACHE.get(cache_key)
@@ -437,14 +600,14 @@ async def synthesize_elevenlabs_tts(
         "text": text,
         "model_id": model_id,
         "voice_settings": {
-            "stability": 0.45,
-            "similarity_boost": 0.80,
-            "style": 0.25,
+            "stability": 0.42,
+            "similarity_boost": 0.82,
+            "style": 0.35,
             "use_speaker_boost": True,
         },
     }
     headers = {
-        "xi-api-key": settings.ELEVENLABS_API_KEY.strip(),
+        "xi-api-key": api_key,
         "Content-Type": "application/json",
         "Accept": "audio/mpeg",
     }
@@ -715,33 +878,71 @@ async def query_campa_assistant(
         clean_arg = _clean_destination(arg) or arg.strip()
         try:
             city = await reverse_geocode_city(payload.current_lat, payload.current_lng)
-            # Build ordered real-query candidates: city-qualified first for accuracy, then GPS-biased raw
-            candidates: List[str] = []
-            if city and city.lower() not in clean_arg.lower():
-                candidates.append(f"{clean_arg}, {city}")
-            candidates.append(clean_arg)
-            if arg.strip().lower() != clean_arg.lower():
-                candidates.append(arg.strip())
+            # Build ordered candidates: prefer Latin transliteration first because OSM indexes
+            # Indian streets far more accurately in English (avoids e.g. "वर्धा रोड" -> Wardha district 83 km away!)
+            latin_variants = _transliterate_place_candidates(clean_arg)
+            base_terms: List[str] = []
+            for term in [*latin_variants, clean_arg]:
+                if term and term.lower() not in [t.lower() for t in base_terms]:
+                    base_terms.append(term)
 
-            places: List[Dict[str, Any]] = []
+            candidates: List[str] = []
+            for term in base_terms:
+                if city and city.lower() not in term.lower():
+                    candidates.append(f"{term}, {city}")
+                candidates.append(term)
+
+            best_place: Optional[Dict[str, Any]] = None
+            best_dist = float("inf")
+            seen_coords = set()
+
             for cand in candidates:
-                places = await geocode_place(
+                hits = await geocode_place(
                     cand,
-                    limit=1,
+                    limit=8,
                     focus_lat=payload.current_lat,
                     focus_lng=payload.current_lng,
                     country_codes="in",
                 )
-                if places:
-                    break
-            # Final global fallback without country filter (for rare transliterated names)
-            if not places:
-                places = await geocode_place(
-                    clean_arg,
-                    limit=1,
+                for h in hits:
+                    key = (round(h["lat"], 4), round(h["lng"], 4))
+                    if key in seen_coords:
+                        continue
+                    seen_coords.add(key)
+                    d_m = haversine_distance_meters(
+                        payload.current_lat, payload.current_lng, h["lat"], h["lng"]
+                    )
+                    # Prefer results matching the user's real city/district when distances are close
+                    d_score = d_m
+                    if city and city.lower() in str(h.get("display_name") or "").lower():
+                        d_score -= 5000.0
+                    if d_score < best_dist:
+                        best_dist = d_score
+                        best_place = h
+                # Stop early once we have a genuine local match within 25 km
+                if best_place is not None:
+                    actual_d = haversine_distance_meters(
+                        payload.current_lat, payload.current_lng, best_place["lat"], best_place["lng"]
+                    )
+                    if actual_d <= 25000.0:
+                        break
+
+            # Final fallback without country filter if nothing matched in India
+            if best_place is None:
+                fallback_hits = await geocode_place(
+                    base_terms[0],
+                    limit=5,
                     focus_lat=payload.current_lat,
                     focus_lng=payload.current_lng,
                 )
+                if fallback_hits:
+                    best_place = min(
+                        fallback_hits,
+                        key=lambda h: haversine_distance_meters(
+                            payload.current_lat, payload.current_lng, h["lat"], h["lng"]
+                        ),
+                    )
+            places = [best_place] if best_place else []
         except RoutingServiceError as exc:
             return {
                 "intent": "ERROR",
