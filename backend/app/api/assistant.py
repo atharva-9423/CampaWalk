@@ -249,6 +249,120 @@ def _t(lang: str, en: str, hi: str, mr: str) -> str:
     return en
 
 
+def _match_campus_panorama(query: str, panoramas: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Fuzzy-match internal 360° campus locations (rooms, lobbies, gates not on public maps)."""
+    q = " ".join(re.sub(r"[^\w\u0900-\u097F\s]", " ", query.lower()).split())
+    if not q or not panoramas:
+        return None
+    q_tokens = {tok for tok in q.split() if len(tok) >= 2}
+
+    best_node = None
+    best_score = 0.0
+    for node in panoramas:
+        title = " ".join(re.sub(r"[^\w\u0900-\u097F\s]", " ", str(node.get("title") or "").lower()).split())
+        desc = " ".join(re.sub(r"[^\w\u0900-\u097F\s]", " ", str(node.get("description") or "").lower()).split())
+        if not title:
+            continue
+        if q == title:
+            return node
+        score = 0.0
+        if q in title or title in q:
+            overlap = min(len(q), len(title)) / max(1, max(len(q), len(title)))
+            score = max(score, 0.78 + 0.2 * overlap)
+        elif q_tokens:
+            t_tokens = {tok for tok in f"{title} {desc}".split() if len(tok) >= 2}
+            common = q_tokens & t_tokens
+            if common:
+                score = max(score, len(common) / max(len(q_tokens), len(title.split())))
+        if score > best_score:
+            best_score = score
+            best_node = node
+
+    return best_node if best_score >= 0.5 else None
+
+
+_CAMPUS_HAZARD_PENALTY = {
+    "pothole": 140.0,
+    "waterlogging": 150.0,
+    "road_obstruction": 170.0,
+    "damaged_road": 130.0,
+    "dangerous_condition": 160.0,
+    "poor_lighting": 110.0,
+    "unsafe_crossing": 150.0,
+    "other": 100.0,
+}
+
+
+def _find_safest_campus_path_py(
+    panoramas: List[Dict[str, Any]],
+    hazards: List[Dict[str, Any]],
+    start_id: str,
+    dest_id: str,
+) -> Optional[List[Dict[str, Any]]]:
+    """Weighted Dijkstra over the 360° campus graph combining distance + verified hazard penalties."""
+    by_id = {str(p.get("panoId")): p for p in panoramas if p.get("panoId")}
+    if start_id not in by_id or dest_id not in by_id:
+        return None
+    if start_id == dest_id:
+        return [by_id[start_id]]
+
+    dist = {pid: float("inf") for pid in by_id}
+    prev: Dict[str, str] = {}
+    visited = set()
+    dist[start_id] = 0.0
+
+    while len(visited) < len(by_id):
+        curr = min((pid for pid in by_id if pid not in visited), key=lambda k: dist[k], default=None)
+        if curr is None or dist[curr] == float("inf") or curr == dest_id:
+            break
+        visited.add(curr)
+        node = by_id[curr]
+
+        neighbors: List[tuple[str, float]] = []
+        seen = set()
+        for hs in node.get("hotspots") or []:
+            tid = str(hs.get("targetPanoId") or "")
+            if tid and tid in by_id and tid != curr and tid not in seen:
+                seen.add(tid)
+                neighbors.append((tid, float(hs.get("distanceMeters") or 25.0)))
+        for tid in node.get("linkedPanoIds") or []:
+            tid = str(tid)
+            if tid in by_id and tid != curr and tid not in seen:
+                seen.add(tid)
+                neighbors.append((tid, 25.0))
+
+        for tid, base_m in neighbors:
+            if tid in visited:
+                continue
+            tnode = by_id[tid]
+            penalty = 0.0
+            if tnode.get("latitude") is not None and tnode.get("longitude") is not None:
+                tlat, tlng = float(tnode["latitude"]), float(tnode["longitude"])
+                for h in hazards:
+                    try:
+                        d_haz = haversine_distance_meters(tlat, tlng, float(h["latitude"]), float(h["longitude"]))
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if d_haz <= 45.0:
+                        penalty += _CAMPUS_HAZARD_PENALTY.get(str(h.get("category") or "other").lower(), 100.0)
+            alt = dist[curr] + max(5.0, base_m) + penalty
+            if alt < dist[tid]:
+                dist[tid] = alt
+                prev[tid] = curr
+
+    if dest_id not in prev:
+        return None
+    order: List[Dict[str, Any]] = []
+    cur = dest_id
+    while cur:
+        order.append(by_id[cur])
+        if cur == start_id:
+            break
+        cur = prev.get(cur, "")
+    order.reverse()
+    return order
+
+
 def _verified_hazards_for_institute(institute_id: str) -> List[Dict[str, Any]]:
     verified_set = {s.value for s in VERIFIED_MAP_STATUSES}
     reports = repo.list_reports_by_institute(institute_id)
@@ -490,6 +604,75 @@ async def query_campa_assistant(
         }
 
     # Route intents: GO_HOME or GO_DESTINATION
+    # First check internal 360° campus locations (which are often NOT on public OpenStreetMap!)
+    if intent == "GO_DESTINATION":
+        clean_arg = _clean_destination(arg) or arg.strip()
+        try:
+            panoramas = repo.list_panoramas_by_institute(user.institute_id)
+        except Exception:
+            panoramas = []
+        matched_pano = _match_campus_panorama(clean_arg, panoramas)
+        if matched_pano:
+            try:
+                verified_campus = _verified_hazards_for_institute(user.institute_id)
+            except Exception:
+                verified_campus = []
+
+            pano_id = str(matched_pano.get("panoId") or "")
+            pano_title = str(matched_pano.get("title") or clean_arg)
+            start_pano = None
+            if payload.current_lat is not None and payload.current_lng is not None:
+                best_d = float("inf")
+                for p in panoramas:
+                    if p.get("latitude") is None or p.get("longitude") is None:
+                        continue
+                    try:
+                        d_p = haversine_distance_meters(
+                            payload.current_lat, payload.current_lng, float(p["latitude"]), float(p["longitude"])
+                        )
+                    except (TypeError, ValueError):
+                        continue
+                    if d_p < best_d:
+                        best_d = d_p
+                        start_pano = p
+            if not start_pano and panoramas:
+                start_pano = panoramas[0]
+
+            path_nodes = (
+                _find_safest_campus_path_py(panoramas, verified_campus, str(start_pano.get("panoId")), pano_id)
+                if start_pano
+                else None
+            )
+            path_titles = [str(n.get("title") or "") for n in path_nodes] if path_nodes else []
+            if len(path_titles) >= 2:
+                chain = " → ".join(path_titles)
+                spoken = _t(
+                    lang,
+                    f"I found {pano_title} inside your 360 degree campus view. It is an internal campus location not shown on public maps. Follow the easiest and safest path: {chain}.",
+                    f"मुझे {pano_title} आपके 360 डिग्री कैंपस व्यू में मिला है। यह कैंपस के अंदर की जगह है। सबसे आसान और सुरक्षित रास्ता: {chain}।",
+                    f"मला {pano_title} तुमच्या 360 डिग्री कॅम्पस व्ह्यूमध्ये सापडले आहे. हे कॅम्पसच्या आतील ठिकाण आहे. सर्वात सोपा आणि सुरक्षित मार्ग: {chain}.",
+                )
+            else:
+                spoken = _t(
+                    lang,
+                    f"I found {pano_title} inside your 360 degree campus view. It is an internal campus location not shown as a public map road. Open the 360 degree guide to view it.",
+                    f"मुझे {pano_title} आपके 360 डिग्री कैंपस व्यू में मिला है। यह सामान्य मैप पर नहीं है। इसे देखने के लिए 360 डिग्री गाइड खोलें।",
+                    f"मला {pano_title} तुमच्या 360 डिग्री कॅम्पस व्ह्यूमध्ये सापडले आहे. हे सामान्य नकाशावर नाही. पाहण्यासाठी 360 डिग्री गाइड उघडा.",
+                )
+
+            return {
+                "intent": "CAMPUS_360_LOCATION",
+                "language": lang,
+                "destination_label": pano_title,
+                "panorama_id": pano_id,
+                "path_titles": path_titles,
+                "detour_used": False,
+                "spoken_reply": spoken,
+                "steps": [],
+                "hazards_ahead": [],
+                "route": None,
+            }
+
     if payload.current_lat is None or payload.current_lng is None:
         return {
             "intent": intent,

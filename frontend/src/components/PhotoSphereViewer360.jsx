@@ -226,6 +226,7 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
     hideBottomControls = false,
     gyroEnabled = false,
     onGyroStatus = null,
+    guidedTargetPanoId = null,
     studioMode = false,
     className = 'h-[420px] sm:h-[520px]',
   },
@@ -1001,6 +1002,11 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
         !loadError &&
         projectedMarks.map((mark) => {
           const isUnlinked = mark.kind === 'manual' && !mark.targetPanoId;
+          const isGuidedNext =
+            Boolean(guidedTargetPanoId) &&
+            mark.targetPanoId &&
+            mark.targetPanoId === guidedTargetPanoId;
+          const isDimmedByGuide = Boolean(guidedTargetPanoId) && !isGuidedNext && !editorMode;
           const isSelected =
             editorMode &&
             mark.kind === 'manual' &&
@@ -1026,37 +1032,45 @@ export const PhotoSphereViewer360 = forwardRef(function PhotoSphereViewer360(
                 top: `${mark.y}px`,
                 transform: 'translate(-50%, -24px)',
               }}
-              className="group absolute z-20 flex flex-col items-center gap-1 focus:outline-none"
+              className={`group absolute flex flex-col items-center gap-1 focus:outline-none transition-opacity duration-150 ${
+                isGuidedNext ? 'z-30 opacity-100' : isDimmedByGuide ? 'z-20 opacity-55' : 'z-20 opacity-100'
+              }`}
               title={
                 editorMode
                   ? `Edit mark "${mark.label}" (${mark.hotspot?.yaw}°, ${mark.hotspot?.pitch}°)`
+                  : isGuidedNext
+                  ? `Recommended safest & easiest step: ${mark.label}`
                   : `Move to ${mark.label}`
               }
             >
               <span
-                className={`w-12 h-12 rounded-full border-2 flex items-center justify-center transition-colors duration-150 ${
-                  isSelected
-                    ? 'bg-[#1A1A1A] text-[#F7D15C] border-white'
+                className={`rounded-full border-2 flex items-center justify-center transition-colors duration-150 ${
+                  isGuidedNext
+                    ? 'w-14 h-14 bg-[#C7DE74] text-[#1A1A1A] border-[#1A1A1A]'
+                    : isSelected
+                    ? 'w-12 h-12 bg-[#1A1A1A] text-[#F7D15C] border-white'
                     : isUnlinked
-                    ? 'bg-white text-[#D05B50] border-dashed border-[#D05B50]'
+                    ? 'w-12 h-12 bg-white text-[#D05B50] border-dashed border-[#D05B50]'
                     : mark.kind === 'manual'
-                    ? 'bg-[#F7D15C] text-[#1A1A1A] border-[#1A1A1A] group-hover:bg-[#1A1A1A] group-hover:text-white'
-                    : 'bg-[#6E46F4] text-white border-white group-hover:bg-[#1A1A1A]'
+                    ? 'w-12 h-12 bg-[#F7D15C] text-[#1A1A1A] border-[#1A1A1A] group-hover:bg-[#1A1A1A] group-hover:text-white'
+                    : 'w-12 h-12 bg-[#6E46F4] text-white border-white group-hover:bg-[#1A1A1A]'
                 }`}
               >
-                <ChevronUp className="w-7 h-7 stroke-[3] -mt-0.5" />
+                <ChevronUp className={`${isGuidedNext ? 'w-8 h-8' : 'w-7 h-7'} stroke-[3] -mt-0.5`} />
               </span>
 
               <span
-                className={`max-w-[160px] truncate rounded-full border px-3 py-0.5 text-[11px] font-bold leading-tight whitespace-nowrap transition-colors duration-150 ${
-                  isSelected
+                className={`max-w-[180px] truncate rounded-full border px-3 py-0.5 text-[11px] font-bold leading-tight whitespace-nowrap transition-colors duration-150 ${
+                  isGuidedNext
+                    ? 'bg-[#1A1A1A] text-[#C7DE74] border-[#C7DE74]'
+                    : isSelected
                     ? 'bg-[#1A1A1A] text-white border-white'
                     : isUnlinked
                     ? 'bg-white text-[#872E26] border-dashed border-[#D05B50]'
                     : 'bg-white text-[#1A1A1A] border-[#1A1A1A]/15 group-hover:bg-[#1A1A1A] group-hover:text-white'
                 }`}
               >
-                {mark.label}
+                {isGuidedNext ? `NEXT · ${mark.label}` : mark.label}
                 {isUnlinked
                   ? ' · Unlinked'
                   : mark.distanceMeters != null

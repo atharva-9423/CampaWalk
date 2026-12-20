@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   Home,
@@ -7,6 +8,7 @@ import {
   Mic,
   MicOff,
   Navigation,
+  Orbit,
   Send,
   Smartphone,
   Volume2,
@@ -167,6 +169,7 @@ function getNativeCampaPlugin() {
 }
 
 export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {}) {
+  const navigate = useNavigate();
   const [open, setOpen] = useState(embedded);
   const [listening, setListening] = useState(false);
   const [wakeMode, setWakeMode] = useState(false);
@@ -179,6 +182,7 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
   const [activeRoute, setActiveRoute] = useState(null);
   const [steps, setSteps] = useState([]);
   const [hazardsAhead, setHazardsAhead] = useState([]);
+  const [matchedPanorama, setMatchedPanorama] = useState(null);
   const [home, setHome] = useState(null);
   const [homeLabelInput, setHomeLabelInput] = useState('');
   const [savingHome, setSavingHome] = useState(false);
@@ -189,8 +193,10 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
   const [statusNote, setStatusNote] = useState('');
 
   const recRef = useRef(null);
+  const preWarnedStepsRef = useRef(new Set());
   const spokenStepsRef = useRef(new Set());
   const spokenHazardsRef = useRef(new Set());
+  const currentStepIdxRef = useRef(0);
   const nativePlugin = getNativeCampaPlugin();
   const speechSupported =
     typeof window !== 'undefined' &&
@@ -310,8 +316,15 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
           setSteps(res.steps || []);
           setHazardsAhead(res.hazards_ahead || []);
           setActiveRoute(res.route || null);
+          setMatchedPanorama(
+            res.intent === 'CAMPUS_360_LOCATION' && res.panorama_id
+              ? { panoId: res.panorama_id, title: res.destination_label, pathTitles: res.path_titles || [] }
+              : null
+          );
+          preWarnedStepsRef.current.clear();
           spokenStepsRef.current.clear();
           spokenHazardsRef.current.clear();
+          currentStepIdxRef.current = 0;
           speakText(res.spoken_reply, muted, language, setVoiceProvider);
         } catch (err) {
           const msg = err.message || 'Could not reach the Campa voice assistant backend.';
@@ -357,26 +370,68 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
           }
         });
 
-        // Announce upcoming ORS turn instruction within 55 m once each
-        steps.forEach((st, idx) => {
-          if (st.lat == null || st.lng == null || !st.instruction) return;
-          if (spokenStepsRef.current.has(idx)) return;
-          const dist = haversineMeters(uLat, uLng, st.lat, st.lng);
-          if (dist <= 55) {
-            spokenStepsRef.current.add(idx);
-            const cue =
-              language === 'hi-IN'
-                ? `अब: ${st.instruction}`
-                : language === 'mr-IN'
-                ? `आता: ${st.instruction}`
-                : `Now: ${st.instruction}`;
-            setReply(cue);
-            speakText(cue, muted, language);
+        // Sequential live turn-by-turn lookahead (pre-turn 40-160m + chained double-turn + execute <=35m)
+        const idx = currentStepIdxRef.current;
+        if (idx >= steps.length) return;
+        const st = steps[idx];
+        if (st?.lat == null || st?.lng == null || !st?.instruction) return;
+        const dist = haversineMeters(uLat, uLng, st.lat, st.lng);
+
+        let secondTurnNote = '';
+        if (idx + 1 < steps.length) {
+          const next = steps[idx + 1];
+          if (next?.lat != null && next?.lng != null && next?.instruction) {
+            const gap = Math.round(haversineMeters(st.lat, st.lng, next.lat, next.lng));
+            if (gap >= 10 && gap <= 140) {
+              secondTurnNote =
+                language === 'hi-IN'
+                  ? ` फिर ${gap} मीटर बाद, ${next.instruction}।`
+                  : language === 'mr-IN'
+                  ? ` त्यानंतर ${gap} मीटरवर, ${next.instruction}.`
+                  : ` Then in ${gap} meters, ${next.instruction}.`;
+            }
           }
-        });
+        }
+
+        if (idx === steps.length - 1 && dist <= 30 && !spokenStepsRef.current.has(idx)) {
+          spokenStepsRef.current.add(idx);
+          currentStepIdxRef.current = steps.length;
+          const doneMsg =
+            language === 'hi-IN'
+              ? 'आप अपनी मंजिल पर पहुँच गए हैं।'
+              : language === 'mr-IN'
+              ? 'तुम्ही तुमच्या गंतव्यस्थानी पोहोचला आहात.'
+              : 'You have arrived at your destination.';
+          setReply(doneMsg);
+          speakText(doneMsg, muted, language, setVoiceProvider);
+          return;
+        }
+
+        if (dist >= 40 && dist <= 160 && !preWarnedStepsRef.current.has(idx)) {
+          preWarnedStepsRef.current.add(idx);
+          const preCue =
+            language === 'hi-IN'
+              ? `${Math.round(dist)} मीटर बाद, ${st.instruction}।${secondTurnNote}`
+              : language === 'mr-IN'
+              ? `${Math.round(dist)} मीटरवर, ${st.instruction}.${secondTurnNote}`
+              : `In ${Math.round(dist)} meters, ${st.instruction}.${secondTurnNote}`;
+          setReply(preCue);
+          speakText(preCue, muted, language, setVoiceProvider);
+        } else if (dist <= 35 && !spokenStepsRef.current.has(idx)) {
+          spokenStepsRef.current.add(idx);
+          currentStepIdxRef.current = idx + 1;
+          const cue =
+            language === 'hi-IN'
+              ? `अब: ${st.instruction}।${secondTurnNote}`
+              : language === 'mr-IN'
+              ? `आता: ${st.instruction}.${secondTurnNote}`
+              : `Now: ${st.instruction}.${secondTurnNote}`;
+          setReply(cue);
+          speakText(cue, muted, language, setVoiceProvider);
+        }
       },
       () => {},
-      { enableHighAccuracy: true, maximumAge: 3000, timeout: 10000 }
+      { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 }
     );
     return () => navigator.geolocation.clearWatch(watchId);
   }, [activeRoute, steps, hazardsAhead, muted, language]);
@@ -766,6 +821,17 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
             )}
           </div>
 
+          {matchedPanorama && (
+            <button
+              type="button"
+              onClick={() => navigate(`/student/360?dest=${encodeURIComponent(matchedPanorama.panoId)}`)}
+              className="cw-pill-btn w-full py-2.5 text-xs bg-[#C7DE74] text-[#1A1A1A] border border-[#1A1A1A]"
+            >
+              <Orbit className="w-4 h-4" />
+              Open &ldquo;{matchedPanorama.title}&rdquo; in 360° Guided View
+            </button>
+          )}
+
           {hazardsAhead.length > 0 && (
             <div className="rounded-2xl bg-[#F8E3E0] border border-[#D05B50]/40 p-3 space-y-1">
               <p className="text-[10px] font-bold uppercase tracking-wider text-[#872E26] flex items-center gap-1">
@@ -956,7 +1022,18 @@ export function CampaVoiceAssistant({ embedded = false, syncOnly = false } = {})
             </div>
 
             {/* Verified Hazards Ahead */}
-            {hazardsAhead.length > 0 && (
+            {matchedPanorama && (
+            <button
+              type="button"
+              onClick={() => navigate(`/student/360?dest=${encodeURIComponent(matchedPanorama.panoId)}`)}
+              className="cw-pill-btn w-full py-2.5 text-xs bg-[#C7DE74] text-[#1A1A1A] border border-[#1A1A1A]"
+            >
+              <Orbit className="w-4 h-4" />
+              Open &ldquo;{matchedPanorama.title}&rdquo; in 360° Guided View
+            </button>
+          )}
+
+          {hazardsAhead.length > 0 && (
               <div className="rounded-2xl bg-[#F8E3E0] border border-[#D05B50]/40 p-3 space-y-1.5">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-[#872E26] flex items-center gap-1">
                   <AlertTriangle className="w-3.5 h-3.5" />

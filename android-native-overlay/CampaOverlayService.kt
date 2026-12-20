@@ -47,8 +47,11 @@ class CampaOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
 
     private var activeSteps: List<RouteStep> = emptyList()
     private var activeHazards: List<HazardItem> = emptyList()
+    private var currentStepIdx: Int = 0
+    private val preWarnedSteps = mutableSetOf<Int>()
     private val spokenSteps = mutableSetOf<Int>()
     private val spokenHazards = mutableSetOf<String>()
+    private var announcedArrival = false
     private var trackingGps = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -98,8 +101,11 @@ class CampaOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
         if (!stepsJson.isNullOrBlank() || !hazardsJson.isNullOrBlank()) {
             activeSteps = CampaBackendClient.parseStepsJson(stepsJson)
             activeHazards = CampaBackendClient.parseHazardsJson(hazardsJson)
+            currentStepIdx = 0
+            preWarnedSteps.clear()
             spokenSteps.clear()
             spokenHazards.clear()
+            announcedArrival = false
             startGpsGuidanceIfPermitted()
         }
 
@@ -109,14 +115,17 @@ class CampaOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
     private fun startGpsGuidanceIfPermitted() {
         if (trackingGps || (activeSteps.isEmpty() && activeHazards.isEmpty())) return
         val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!fine) return
+        val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!fine && !coarse) return
         try {
-            locationManager?.requestLocationUpdates(
-                LocationManager.GPS_PROVIDER,
-                3000L,
-                8f,
-                this
-            )
+            val provider = when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    locationManager?.allProviders?.contains(LocationManager.FUSED_PROVIDER) == true ->
+                    LocationManager.FUSED_PROVIDER
+                fine -> LocationManager.GPS_PROVIDER
+                else -> LocationManager.NETWORK_PROVIDER
+            }
+            locationManager?.requestLocationUpdates(provider, 2000L, 4f, this)
             trackingGps = true
         } catch (_: Exception) {
         }
@@ -125,9 +134,9 @@ class CampaOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
     override fun onLocationChanged(loc: Location) {
         val uLat = loc.latitude
         val uLng = loc.longitude
-
-        // Announce upcoming verified hazards within 120 m once each
         val activeLang = CampaBackendClient.getLanguage(this)
+
+        // 1. Announce upcoming verified hazards within 120 m once each
         activeHazards.forEach { h ->
             if (h.reportId.isBlank() || spokenHazards.contains(h.reportId)) return@forEach
             val out = FloatArray(1)
@@ -146,24 +155,79 @@ class CampaOverlayService : Service(), TextToSpeech.OnInitListener, LocationList
             }
         }
 
-        // Announce upcoming ORS turn instruction within 55 m once each
-        activeSteps.forEachIndexed { idx, step ->
-            if (spokenSteps.contains(idx) || step.lat == null || step.lng == null || step.instruction.isBlank()) {
-                return@forEachIndexed
+        // 2. Live sequential turn-by-turn guidance with pre-turn warning + chained double-turn lookahead
+        if (currentStepIdx >= activeSteps.size) return
+        val step = activeSteps[currentStepIdx]
+        val sLat = step.lat ?: return
+        val sLng = step.lng ?: return
+        val distBuf = FloatArray(1)
+        Location.distanceBetween(uLat, uLng, sLat, sLng, distBuf)
+        val distMeters = distBuf[0].toInt()
+
+        val isFinalStep = currentStepIdx == activeSteps.size - 1
+        if (isFinalStep && distMeters <= 30 && !announcedArrival) {
+            announcedArrival = true
+            val arrived = CampaBackendClient.localized(
+                activeLang,
+                "You have arrived at your destination.",
+                "आप अपनी मंजिल पर पहुँच गए हैं।",
+                "तुम्ही तुमच्या गंतव्यस्थानी पोहोचला आहात."
+            )
+            messageView?.text = arrived
+            speak(arrived)
+            currentStepIdx = activeSteps.size
+            return
+        }
+
+        // Check if there is a close second turn right after the upcoming turn
+        var secondTurnNote = ""
+        if (currentStepIdx + 1 < activeSteps.size) {
+            val nextStep = activeSteps[currentStepIdx + 1]
+            val nLat = nextStep.lat
+            val nLng = nextStep.lng
+            if (nLat != null && nLng != null && nextStep.instruction.isNotBlank()) {
+                val gapBuf = FloatArray(1)
+                Location.distanceBetween(sLat, sLng, nLat, nLng, gapBuf)
+                val gap = gapBuf[0].toInt()
+                if (gap in 10..140) {
+                    secondTurnNote = CampaBackendClient.localized(
+                        activeLang,
+                        " Then in $gap meters, ${nextStep.instruction}.",
+                        " फिर $gap मीटर बाद, ${nextStep.instruction}।",
+                        " त्यानंतर $gap मीटरवर, ${nextStep.instruction}."
+                    )
+                }
             }
-            val out = FloatArray(1)
-            Location.distanceBetween(uLat, uLng, step.lat, step.lng, out)
-            if (out[0] <= 55f) {
-                spokenSteps.add(idx)
-                val cue = CampaBackendClient.localized(
-                    activeLang,
-                    "Now: ${step.instruction}",
-                    "अब: ${step.instruction}",
-                    "आता: ${step.instruction}"
-                )
-                messageView?.text = cue
-                speak(cue)
-            }
+        }
+
+        // Update floating overlay pill LIVE with remaining distance to next turn
+        messageView?.text = CampaBackendClient.localized(
+            activeLang,
+            "In $distMeters m: ${step.instruction}",
+            "$distMeters मीटर में: ${step.instruction}",
+            "$distMeters मीटरवर: ${step.instruction}"
+        )
+
+        // Advance cue (60–160 m before turn)
+        if (distMeters in 40..160 && !preWarnedSteps.contains(currentStepIdx) && step.instruction.isNotBlank()) {
+            preWarnedSteps.add(currentStepIdx)
+            val preCue = CampaBackendClient.localized(
+                activeLang,
+                "In $distMeters meters, ${step.instruction}.$secondTurnNote",
+                "$distMeters मीटर बाद, ${step.instruction}।$secondTurnNote",
+                "$distMeters मीटरवर, ${step.instruction}.$secondTurnNote"
+            )
+            speak(preCue)
+        } else if (distMeters <= 35 && !spokenSteps.contains(currentStepIdx) && step.instruction.isNotBlank()) {
+            spokenSteps.add(currentStepIdx)
+            val nowCue = CampaBackendClient.localized(
+                activeLang,
+                "Now: ${step.instruction}.$secondTurnNote",
+                "अब: ${step.instruction}।$secondTurnNote",
+                "आता: ${step.instruction}.$secondTurnNote"
+            )
+            speak(nowCue)
+            currentStepIdx += 1
         }
     }
 
